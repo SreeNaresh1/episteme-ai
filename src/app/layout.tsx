@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
+import { getSiteUrl } from "@/lib/siteUrl";
 import "./globals.css";
 
 const inter = Inter({
@@ -8,8 +9,50 @@ const inter = Inter({
   display: "swap",
 });
 
+const siteUrl = getSiteUrl();
+
+const structuredData = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": `${siteUrl}/#organization`,
+      name: "Episteme AI",
+      url: siteUrl,
+      logo: `${siteUrl}/brand-logo.jpg`,
+      sameAs: ["https://github.com/SreeNaresh1/episteme-ai"],
+    },
+    {
+      "@type": "WebSite",
+      "@id": `${siteUrl}/#website`,
+      name: "Episteme AI",
+      url: siteUrl,
+      description:
+        "Autonomous Agentic AI that transforms career ambitions into scheduled, prerequisite-ordered weekly roadmaps using 100% verified free public resources.",
+      publisher: { "@id": `${siteUrl}/#organization` },
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": `${siteUrl}/#application`,
+      name: "Episteme AI",
+      applicationCategory: "EducationalApplication",
+      operatingSystem: "Web",
+      url: siteUrl,
+      description:
+        "Autonomous Self-Healing Learning Path Engine with real-time Cheerio DOM paywall detection, self-healing link resolution, and approval-gated calendar scheduling.",
+      isAccessibleForFree: true,
+      offers: {
+        "@type": "Offer",
+        price: "0",
+        priceCurrency: "USD",
+      },
+      publisher: { "@id": `${siteUrl}/#organization` },
+    },
+  ],
+};
+
 export const metadata: Metadata = {
-  metadataBase: new URL('http://localhost:3000'),
+  metadataBase: new URL(siteUrl),
   title: "Episteme AI — Autonomous Self-Healing Learning Path Engine",
   description: "Autonomous Agentic AI that transforms career ambitions into scheduled, prerequisite-ordered weekly roadmaps using 100% verified free public resources with real-time paywall detection and self-healing link resolution.",
   keywords: ["episteme", "agentic ai", "learning path builder", "self-healing links", "free education", "data analyst", "autonomous curriculum", "public courseware", "calendar scheduling"],
@@ -17,6 +60,7 @@ export const metadata: Metadata = {
     title: "Episteme AI — Autonomous Self-Healing Learning Path Engine",
     description: "Autonomous Agentic AI that turns career ambitions into scheduled, self-healing weekly curriculums using verified 100% free public resources.",
     type: "website",
+    url: "/",
     images: [{ url: "/brand-logo.jpg", width: 1024, height: 1024, alt: "Episteme AI Logo" }],
   },
   icons: {
@@ -40,6 +84,12 @@ export default function RootLayout({
         <link rel="icon" href="/icon.svg" type="image/svg+xml" />
         <link rel="icon" href="/favicon.ico" sizes="any" />
         <link rel="apple-touch-icon" href="/apple-icon.png" />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(structuredData).replace(/</g, "\\u003c"),
+          }}
+        />
       </head>
       <body className="antialiased">{children}</body>
     </html>

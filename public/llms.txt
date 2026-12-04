@@ -1,0 +1,20 @@
+# Episteme AI
+
+> Autonomous Self-Healing Learning Path Engine — turns career goals into prerequisite-ordered, strictly time-bounded weekly study roadmaps built exclusively from verified 100% free public courseware.
+
+## Core Pages
+- [Episteme AI App](https://episteme-ai-one.vercel.app/): Interactive workspace for generating constrained weekly learning paths, auditing links for paywalls/404s, self-healing dead resources, and exporting approval-gated calendar schedules.
+- [System Presentation](https://episteme-ai-one.vercel.app/presentation): Interactive slide deck detailing the mathematical hour-budget constraint solver, Cheerio DOM paywall inspector, self-healing link replacement pool, and idempotent enrollment/calendar workflow.
+
+## Key Capabilities
+- **Strict Weekly Hour Budgeting**: Guarantees weekly hour caps and exact total hour sums (e.g., 5h/week across 26 weeks = 130h) using prerequisite ordering and a deterministic fallback curriculum.
+- **Paywall & Dead-Link Verification**: Inspects live HTTP reachability, Schema.org `isAccessibleForFree` / zero-price `offers`, and DOM paywall vs. free-audit signals using Cheerio.
+- **Self-Healing Resource Replacement**: Automatically swaps broken or paywalled links with verified free alternatives from the curated courseware index and records replacement reasons.
+- **Human-in-the-Loop Approval Gate**: Holds proposed platform enrollments and calendar blocks in `pending_approval` with SQLite WAL idempotency keys before Google Calendar / RFC-5545 `.ics` export.
+
+## Public Utility Endpoints
+- [Health Check](https://episteme-ai-one.vercel.app/api/health): `GET /api/health` returns JSON service, SQLite WAL database, and engine status.
+- [URL Free-Course Verifier](https://episteme-ai-one.vercel.app/api/verify-url): `GET /api/verify-url?url=<encoded-public-http-url>` checks a public course URL for reachability, Schema.org free-access metadata, and DOM paywall signals.
+
+## Source & Documentation
+- [GitHub Repository](https://github.com/SreeNaresh1/episteme-ai): Full source code, CLI verifier (`npm run check-url`), organizer validation suite, and Docker/Vercel deployment guides.
