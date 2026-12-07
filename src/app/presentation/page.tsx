@@ -2,10 +2,11 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import {
   ChevronLeft, ChevronRight, Download, ExternalLink,
-  Layers, Shield, CheckCircle2, AlertTriangle, ArrowRight,
-  Sparkles, RefreshCw, Calendar, Cpu, Award
+  Shield, CheckCircle2, AlertTriangle, ArrowRight,
+  Calendar
 } from 'lucide-react';
 
 interface Slide {
@@ -128,9 +129,12 @@ export default function PresentationPage() {
                 title="Click to view full-resolution SVG diagram"
                 style={{ display: 'block', width: '100%', textAlign: 'center' }}
               >
-                <img
+                <Image
                   src="/agent-architecture.svg"
                   alt="Episteme AI System Architecture Diagram"
+                  width={1200}
+                  height={675}
+                  unoptimized
                   className="pres-arch-img"
                 />
               </a>

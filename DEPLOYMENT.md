@@ -1,67 +1,55 @@
-# 🚀 Episteme AI — Live Deployment & Production Guide
+# 🚀 Episteme AI — Live Deployment & Free Production Guide
 
-This guide details how to deploy and operate **Episteme AI** in production environments, satisfying the **Live User Deployment** requirements.
+This guide details how to run **Episteme AI** in production for **$0/month** (no credit card required) with persistent database storage.
 
 ---
 
-## 🐳 1-Click Containerized Deployment (Docker & Docker Compose)
+## ☁️ Recommended Free Production Stack: Vercel Hobby + Turso Starter ($0/mo)
 
-The easiest way to run Episteme AI in an isolated, production-grade container with SQLite persistence:
+Both platforms offer permanent free tiers without requiring a credit card, and avoid ephemeral `/tmp` database wipes on serverless cold starts.
+
+### Step 1: Create a Free Persistent Turso Database
+1. Sign up at [turso.tech](https://turso.tech) (Free Starter tier: 5 GB storage, 500M row reads/mo).
+2. Create a database (e.g., `episteme-prod`) and copy:
+   - `TURSO_DATABASE_URL` (`libsql://...`)
+   - `TURSO_AUTH_TOKEN`
+
+### Step 2: Deploy to Vercel (Free Hobby)
+1. Push this repository to GitHub.
+2. Import the repository in [Vercel](https://vercel.com) with **Root Directory** set to `.` (repository root).
+3. Add these Environment Variables in Vercel:
+   - `TURSO_DATABASE_URL` = your Turso `libsql://...` URL
+   - `TURSO_AUTH_TOKEN` = your Turso auth token
+   - `SESSION_SECRET` = any 32+ character random secret (keeps user sessions valid across cold starts)
+   - `GEMINI_API_KEY` = *(optional)* Google Gemini API key (uses deterministic 52-week builder if omitted)
+   - `EPISTEME_ADMIN_KEY` = *(optional)* 12+ character admin key to gate `/api/testcases` and `/api/organizer-audit`
+   - `ENABLE_DEMO_TOOLS` = `false` (keep `false` in production; set `true` only for public demo showcases)
+4. Deploy! Schema tables and indexes initialize automatically on first request, and long-running endpoints (`/api/runs`, `/api/runs/[id]/verify`, `/api/testcases`, `/api/organizer-audit`) set `maxDuration = 60`.
+
+---
+
+## 🐳 Self-Hosted Containerized Deployment (Docker & Docker Compose)
+
+If you prefer a single-node VPS or local server using local SQLite WAL persistence:
 
 ```bash
-# Clone the repository
-git clone https://github.com/SreeNaresh1/episteme-ai.git
-cd episteme-ai
-
-# (Optional) Export Gemini API Key if using generative AI features
-export GEMINI_API_KEY="your_api_key_here"
-
-# Start the application container
+# Build and start from repo root (or inside ./app)
 docker compose up -d --build
 ```
 
-The app will build and spin up at:
-👉 **`http://localhost:3000`**
+When `TURSO_DATABASE_URL` is omitted, Episteme AI automatically uses local SQLite WAL at `/app/data/learningpath.db` (persisted via the `sqlite_data` Docker volume).
 
-### Container Health Check
-Episteme includes a built-in health probe:
+### Health Check
 ```bash
 curl http://localhost:3000/api/health
 ```
-Response:
-```json
-{
-  "status": "healthy",
-  "system": "Episteme AI — Autonomous Self-Healing Learning Path Engine",
-  "policy": "episteme-agentic-v2",
-  "database": {
-    "status": "connected",
-    "journal_mode": "WAL"
-  }
-}
-```
 
 ---
 
-## ☁️ Cloud Platform Deployments
-
-### Option A: Vercel Deploy (Zero-Config Serverless)
-1. Push repository to GitHub.
-2. Import repository in [Vercel](https://vercel.com).
-3. Set root directory to `app`.
-4. (Optional) Add `GEMINI_API_KEY` in Environment Variables.
-5. Deploy! Episteme automatically configures serverless SQLite initialization via `/tmp` fallback.
-
-### Option B: Railway / Render (Long-Lived Container with Persistent Volumes)
-1. Connect GitHub repository.
-2. Select Dockerfile deployment.
-3. Attach persistent volume mount at `/app/data`.
-4. Expose port `3000`.
-
----
-
-## 🔒 Production Security & Anti-Scraping Resilience
-- **Anti-Bot Header Rotation:** Automatically switches between modern Chrome, Firefox, and Safari Sec-Ch-Ua client hints.
-- **SLA Enforcing Timeouts:** All external HTTP link inspections terminate safely after 4000ms using non-blocking AbortControllers.
-- **ACID WAL Transactions:** Database transactions use Write-Ahead Logging (`PRAGMA journal_mode = WAL`) preventing write contention and ensuring strict zero-duplicate calendar block idempotency.
-
+## 🔒 Production Security & Operational Controls
+- **Persistent Multi-Backend SQLite:** Uses `@libsql/client` — remote `TURSO_DATABASE_URL` in serverless production and local WAL `file:` SQLite in development/Docker.
+- **SSRF & Redirect Guard:** Validates public HTTP/HTTPS targets via DNS resolution (`assertPublicHttpUrl`) and manual redirect hop inspection (`safeFetch`), blocking loopback, RFC1918, IPv6 private, and cloud metadata IPs.
+- **Session Isolation & Endpoint Guards:** Signed `HttpOnly` session cookies (`episteme_sid`) isolate user runs; demo/test mutation routes (`/api/testcases`, `/api/organizer-audit`, `/api/runs/[id]/inject-demo`, `complete_all`) are restricted in `NODE_ENV=production` unless `ENABLE_DEMO_TOOLS=true` or `EPISTEME_ADMIN_KEY` is provided.
+- **Rate Limiting & Safe Errors:** Per-IP rate limits protect LLM generation, link crawling, and audit endpoints; production 500 errors return correlation `request_id`s without internal stack traces.
+- **Security Headers & Non-Root Container:** Configured via `next.config.ts` headers and `standalone` non-root Docker build with writable `/app/data` ownership.
+- **Environment Variables:** See [`.env.example`](.env.example).

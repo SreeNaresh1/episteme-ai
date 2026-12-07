@@ -1,35 +1,43 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import type { Week, Resource, Action, TestResult, DbCheckpoint, DbEnrollmentRecord } from '@/lib/db';
+import type { Run, Week, Resource, Action, TestResult, DbCheckpoint, DbEnrollmentRecord } from '@/lib/db';
+import { getExistingSessionId } from '@/lib/security/session';
+import { canAccessRun } from '@/lib/security/adminAuth';
+import { apiErrorResponse } from '@/lib/security/apiErrors';
 
 interface WeekWithResources extends Week {
   resources: Resource[];
 }
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const { id } = await params;
-    const db = getDb();
+    const db = await getDb();
 
-    const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(id);
+    const run = await db.get<Run>('SELECT * FROM runs WHERE id = ?', id);
     if (!run) {
       return NextResponse.json({ error: 'Run not found' }, { status: 404 });
     }
 
-    const weeks = db.prepare('SELECT * FROM weeks WHERE run_id = ? ORDER BY week_number').all(id) as Week[];
-    const resources = db.prepare('SELECT * FROM resources WHERE run_id = ? ORDER BY created_at').all(id) as Resource[];
-    const actions = db.prepare('SELECT * FROM actions WHERE run_id = ? ORDER BY created_at').all(id) as Action[];
-    const testResults = db.prepare('SELECT * FROM test_results WHERE run_id = ? ORDER BY created_at').all(id) as TestResult[];
-    const enrollmentRecords = db.prepare('SELECT * FROM enrollment_records WHERE run_id = ? ORDER BY executed_at DESC').all(id) as DbEnrollmentRecord[];
-    const checkpoints = db.prepare('SELECT * FROM learning_checkpoints WHERE run_id = ? ORDER BY week_number ASC').all(id) as DbCheckpoint[];
+    if (!canAccessRun(req, run.owner_id, getExistingSessionId(req))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
 
-    // Attach resources to weeks
-    const weeksWithResources: WeekWithResources[] = weeks.map(w => ({
+    const [weeks, resources, actions, testResults, enrollmentRecords, checkpoints] = await Promise.all([
+      db.all<Week>('SELECT * FROM weeks WHERE run_id = ? ORDER BY week_number', id),
+      db.all<Resource>('SELECT * FROM resources WHERE run_id = ? ORDER BY created_at', id),
+      db.all<Action>('SELECT * FROM actions WHERE run_id = ? ORDER BY created_at', id),
+      db.all<TestResult>('SELECT * FROM test_results WHERE run_id = ? ORDER BY created_at', id),
+      db.all<DbEnrollmentRecord>('SELECT * FROM enrollment_records WHERE run_id = ? ORDER BY executed_at DESC', id),
+      db.all<DbCheckpoint>('SELECT * FROM learning_checkpoints WHERE run_id = ? ORDER BY week_number ASC', id),
+    ]);
+
+    const weeksWithResources: WeekWithResources[] = weeks.map((w) => ({
       ...w,
-      resources: resources.filter(r => r.week_id === w.id),
+      resources: resources.filter((r) => r.week_id === w.id),
     }));
 
     return NextResponse.json({
@@ -41,6 +49,6 @@ export async function GET(
       checkpoints,
     });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return apiErrorResponse(err, 'Failed to load run details', 500);
   }
 }

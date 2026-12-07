@@ -1,5 +1,4 @@
 const pptxgen = require('pptxgenjs');
-const fs = require('fs');
 const path = require('path');
 
 async function createPresentation() {

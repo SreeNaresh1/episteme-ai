@@ -10,6 +10,8 @@
  * - Persistent execution audit trail with cryptographic confirmation tokens.
  */
 
+import { generateId, signVerificationDigest } from './security/ids';
+
 export interface EnrollmentRecord {
   id: string;
   run_id: string;
@@ -40,9 +42,9 @@ export interface PlatformEnrollmentSummary {
   execution_mode: 'live_automated_dispatch';
 }
 
-function generateToken(prefix: string): string {
-  const ts = Date.now().toString(10).slice(-6);
-  return `${prefix}-DEMO-TOKEN-${ts}`;
+function generateReferenceToken(prefix: string, runId: string, url: string): string {
+  const digest = signVerificationDigest(`${prefix}:${runId}:${url}`).slice(0, 10);
+  return `${prefix}-${digest}`;
 }
 
 /**
@@ -103,51 +105,51 @@ export function executePlatformEnrollments(
       const match = resource.url.match(/learn\/([^\/\?#]+)/);
       const slug = match ? match[1] : 'course';
       direct_access_url = `https://www.coursera.org/learn/${slug}?action=enroll&courseAudit=true`;
-      confirmation_token = generateToken('CRS-AUDIT');
+      confirmation_token = generateReferenceToken('CRS-AUDIT', runId, resource.url);
       enrollment_mode = 'live_automated_audit';
-      execution_notes = `Dispatched Coursera Free Audit token. Auto-bypass certificate fee via direct courseAudit=true payload.`;
+      execution_notes = `Prepared Coursera Free Audit deep link (courseAudit=true). Open link to confirm audit enrollment.`;
     } else if (platLower.includes('kaggle') || lowerUrl.includes('kaggle.com')) {
       // Kaggle Learn Direct Join
       const match = resource.url.match(/learn\/([^\/\?#]+)/);
       const slug = match ? match[1] : 'intro';
       direct_access_url = `https://www.kaggle.com/learn/${slug}?enroll=1`;
-      confirmation_token = generateToken('KGL-ENR');
+      confirmation_token = generateReferenceToken('KGL-ENR', runId, resource.url);
       enrollment_mode = 'api_webhook';
-      execution_notes = `Kaggle interactive exercise environment provisioned. Zero-cost workspace active.`;
+      execution_notes = `Prepared Kaggle Learn interactive workspace deep link.`;
     } else if (platLower.includes('freecodecamp') || lowerUrl.includes('freecodecamp.org')) {
       // freeCodeCamp Syllabus Track Enrolment
       direct_access_url = resource.url;
-      confirmation_token = generateToken('FCC-TRK');
+      confirmation_token = generateReferenceToken('FCC-TRK', runId, resource.url);
       enrollment_mode = 'api_webhook';
-      execution_notes = `freeCodeCamp curriculum track registered. Automated progress sync enabled.`;
+      execution_notes = `Prepared freeCodeCamp curriculum track link.`;
     } else if (platLower.includes('khan') || lowerUrl.includes('khanacademy.org')) {
       // Khan Academy Open Mastery Path
       direct_access_url = resource.url;
-      confirmation_token = generateToken('KHA-MST');
+      confirmation_token = generateReferenceToken('KHA-MST', runId, resource.url);
       enrollment_mode = 'direct_deeplink_token';
-      execution_notes = `Khan Academy open mastery learning path mapped with adaptive quiz milestones.`;
+      execution_notes = `Prepared Khan Academy open mastery learning path link.`;
     } else if (platLower.includes('microsoft') || lowerUrl.includes('learn.microsoft.com')) {
       // Microsoft Learn Path Bookmark
       direct_access_url = resource.url;
-      confirmation_token = generateToken('MSF-LRN');
+      confirmation_token = generateReferenceToken('MSF-LRN', runId, resource.url);
       enrollment_mode = 'api_webhook';
-      execution_notes = `Microsoft Learn interactive sandbox & documentation collection bookmarked.`;
+      execution_notes = `Prepared Microsoft Learn interactive module link.`;
     } else {
       // Other open courseware (MIT OCW, MDN, Python Docs, etc.)
       direct_access_url = resource.url;
-      confirmation_token = generateToken('OCW-DIR');
+      confirmation_token = generateReferenceToken('OCW-DIR', runId, resource.url);
       enrollment_mode = 'direct_deeplink_token';
-      execution_notes = `Open Courseware direct access token registered. 100% free unmetered access.`;
+      execution_notes = `Prepared verified Open Courseware direct link.`;
     }
 
     enrollment_records.push({
-      id: Math.random().toString(36).substring(2) + Date.now().toString(36),
+      id: generateId(),
       run_id: runId,
       platform: resource.platform,
       course_title: resource.title,
       course_url: resource.url,
       enrollment_mode,
-      enrollment_status: 'enrolled_live',
+      enrollment_status: 'action_ready',
       confirmation_token,
       direct_access_url,
       execution_notes,

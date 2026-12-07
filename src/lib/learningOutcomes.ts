@@ -10,6 +10,8 @@
  * - Cryptographically signed Certificate of Completion for verified outcomes.
  */
 
+import { signVerificationDigest } from './security/ids';
+
 export interface LearningCheckpoint {
   id: string;
   week_id: string;
@@ -59,7 +61,6 @@ export function generateMilestonesForWeeks(
 
   for (const week of weeks) {
     const wNum = week.week_number;
-    const titleLower = week.title.toLowerCase();
 
     let phase: LearningCheckpoint['phase'] = 'foundations';
     let deliverable = 'Complete week exercises and summarize key insights in markdown';
@@ -140,10 +141,12 @@ export function calculateOutcomesReport(
 
   let certificate = undefined;
   if (completion_percentage === 100) {
-    const certHash = `EPISTEME-HASH-${Buffer.from(`${runId}:${goal}:${Date.now()}`).toString('hex').substring(0, 16).toUpperCase()}`;
+    const issueDate = new Date().toISOString().split('T')[0];
+    const certificateId = `CERT-${runId.substring(0, 8).toUpperCase()}`;
+    const certHash = `EPISTEME-HMAC-${signVerificationDigest(`${certificateId}:${runId}:${goal}:${issueDate}`).slice(0, 16)}`;
     certificate = {
-      certificate_id: `CERT-${runId.substring(0, 8).toUpperCase()}`,
-      issue_date: new Date().toISOString().split('T')[0],
+      certificate_id: certificateId,
+      issue_date: issueDate,
       learner_title: `Verified Graduate: ${goal}`,
       verification_hash: certHash,
     };

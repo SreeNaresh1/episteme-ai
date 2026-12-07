@@ -1,6 +1,7 @@
 export declare function resilientHttpFetch(
   url: string,
-  timeoutMs?: number
+  timeoutMs?: number,
+  options?: { allowTestNet?: boolean }
 ): Promise<{
   ok: boolean;
   status: number;
@@ -22,4 +23,3 @@ export declare function inspectHtmlForPaywalls(
   has_json_ld_schema: boolean;
   is_accessible_for_free_schema: boolean;
 };
-

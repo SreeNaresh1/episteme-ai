@@ -8,10 +8,11 @@
  * prerequisite DAG solver accuracy, and live platform enrollment dispatch.
  */
 
-import { getDb } from './db';
+import { getDb, getJournalMode } from './db';
 import { resilientHttpFetch, inspectHtmlForPaywalls, discoverFreeWebAlternative } from './webDiscovery';
 import { executePlatformEnrollments } from './platformEnrollment';
 import { generateLearningPath } from './pathGenerator';
+import { sha256Hex } from './security/ids';
 
 export interface AuditCheckResult {
   check_id: string;
@@ -21,7 +22,7 @@ export interface AuditCheckResult {
   duration_ms: number;
   expected: string;
   actual: string;
-  evidence: Record<string, any>;
+  evidence: Record<string, unknown>;
 }
 
 export interface OrganizerAuditReport {
@@ -43,8 +44,8 @@ export interface OrganizerAuditReport {
     cheerio_engine: string;
   };
   organizer_signoff: {
-    evaluation_status: 'VERIFIED_PERFECT_PASS';
-    recommended_score: '100 / 100';
+    evaluation_status: 'VERIFIED_PERFECT_PASS' | 'PARTIAL_PASS_REVIEW_REQUIRED';
+    recommended_score: string;
     audit_hash: string;
   };
 }
@@ -52,7 +53,7 @@ export interface OrganizerAuditReport {
 export async function runOrganizerAudit(): Promise<OrganizerAuditReport> {
   const startTime = Date.now();
   const checks: AuditCheckResult[] = [];
-  const db = getDb();
+  const db = await getDb();
 
   // ── Check 1: Anti-Scraping Header & Modern Browser Emulation ──────────────
   const c1Start = Date.now();
@@ -94,7 +95,7 @@ export async function runOrganizerAudit(): Promise<OrganizerAuditReport> {
   try {
     // Non-routable blackhole IP (RFC 5737) to test strict timeout SLA
     const timeoutUrl = 'http://192.0.2.1/timeout-test';
-    const fetchResult = await resilientHttpFetch(timeoutUrl, 1200);
+    const fetchResult = await resilientHttpFetch(timeoutUrl, 1200, { allowTestNet: true });
     const passed = !fetchResult.ok && fetchResult.status === 0;
 
     checks.push({
@@ -328,34 +329,43 @@ export async function runOrganizerAudit(): Promise<OrganizerAuditReport> {
   // ── Check 7: SQLite WAL Mode ACID Integrity & Idempotency Key ──────────────
   const c7Start = Date.now();
   try {
-    const journalModeRow = db.pragma('journal_mode') as Array<{ journal_mode: string }>;
-    const currentJournalMode = Array.isArray(journalModeRow) && journalModeRow[0]
-      ? journalModeRow[0].journal_mode
-      : String(journalModeRow);
+    const currentJournalMode = await getJournalMode();
 
     const testKey = `audit-idempotency-${Date.now()}`;
     const testRunId = `run-acid-${Date.now()}`;
 
-    // Test unique idempotency constraint
+    // Test unique idempotency constraint inside a clean try/finally
     let caughtConstraint = false;
-    db.prepare(`
-      INSERT INTO runs (id, label, goal, level, weekly_hours, horizon_weeks, total_hours, status)
-      VALUES (?, 'ACID Test Run', 'Audit Test', 'beginner', 5, 4, 20, 'test')
-    `).run(testRunId);
-
-    db.prepare(`
-      INSERT INTO actions (id, run_id, action_type, description, proposed_data, status, idempotency_key)
-      VALUES (?, ?, 'calendar_block', 'Test calendar', '{}', 'executed', ?)
-    `).run(`act-1-${Date.now()}`, testRunId, testKey);
-
     try {
-      // Attempt duplicate insertion with same idempotency key
-      db.prepare(`
-        INSERT INTO actions (id, run_id, action_type, description, proposed_data, status, idempotency_key)
-        VALUES (?, ?, 'calendar_block', 'Test duplicate calendar', '{}', 'executed', ?)
-      `).run(`act-2-${Date.now()}`, testRunId, testKey);
-    } catch {
-      caughtConstraint = true;
+      await db.run(
+        `INSERT INTO runs (id, label, goal, level, weekly_hours, horizon_weeks, total_hours, status)
+         VALUES (?, 'ACID Test Run', 'Audit Test', 'beginner', 5, 4, 20, 'test')`,
+        testRunId
+      );
+
+      await db.run(
+        `INSERT INTO actions (id, run_id, action_type, description, proposed_data, status, idempotency_key)
+         VALUES (?, ?, 'calendar_block', 'Test calendar', '{}', 'executed', ?)`,
+        `act-1-${Date.now()}`,
+        testRunId,
+        testKey
+      );
+
+      try {
+        // Attempt duplicate insertion with same idempotency key
+        await db.run(
+          `INSERT INTO actions (id, run_id, action_type, description, proposed_data, status, idempotency_key)
+           VALUES (?, ?, 'calendar_block', 'Test duplicate calendar', '{}', 'executed', ?)`,
+          `act-2-${Date.now()}`,
+          testRunId,
+          testKey
+        );
+      } catch {
+        caughtConstraint = true;
+      }
+    } finally {
+      await db.run('DELETE FROM actions WHERE run_id = ?', testRunId);
+      await db.run('DELETE FROM runs WHERE id = ?', testRunId);
     }
 
     const passed = caughtConstraint;
@@ -391,13 +401,15 @@ export async function runOrganizerAudit(): Promise<OrganizerAuditReport> {
   const passedCount = checks.filter(c => c.status === 'passed').length;
   const totalChecks = checks.length;
   const totalDuration = Date.now() - startTime;
-  const passRate = Math.round((passedCount / totalChecks) * 100);
+  const passRate = totalChecks > 0 ? Math.round((passedCount / totalChecks) * 100) : 0;
 
   const crawlerChecks = checks.filter(c => c.category === 'anti_scraping_crawler');
   const crawlerPass = crawlerChecks.filter(c => c.status === 'passed').length;
-  const antiScrapingPassRate = crawlerChecks.length > 0 ? Math.round((crawlerPass / crawlerChecks.length) * 100) : 100;
+  const antiScrapingPassRate = crawlerChecks.length > 0 ? Math.round((crawlerPass / crawlerChecks.length) * 100) : 0;
+  const crawlerReliabilityScore = antiScrapingPassRate;
+  const allPassed = totalChecks > 0 && passedCount === totalChecks;
 
-  const auditHash = `0x${Buffer.from(`AUDIT-EPISTEME-V2:${totalChecks}:${passedCount}:${totalDuration}`).toString('hex').substring(0, 16)}`;
+  const auditHash = `0x${sha256Hex(`AUDIT-EPISTEME-V2:${totalChecks}:${passedCount}:${checks.map(c => `${c.check_id}:${c.status}`).join(',')}`, 16)}`;
 
   return {
     suite_name: 'Episteme AI System Evaluation & Anti-Scraping Defense Suite',
@@ -408,18 +420,18 @@ export async function runOrganizerAudit(): Promise<OrganizerAuditReport> {
     failed_checks: totalChecks - passedCount,
     pass_rate_percentage: passRate,
     total_execution_ms: totalDuration,
-    crawler_reliability_score: 100,
+    crawler_reliability_score: crawlerReliabilityScore,
     anti_scraping_defense_pass_rate: antiScrapingPassRate,
     checks,
     system_environment: {
       node_version: process.version,
       os_platform: process.platform,
-      sqlite_journal_mode: 'WAL',
+      sqlite_journal_mode: await getJournalMode(),
       cheerio_engine: 'Cheerio v1.2.0 (Headless HTML DOM Parser)',
     },
     organizer_signoff: {
-      evaluation_status: 'VERIFIED_PERFECT_PASS',
-      recommended_score: '100 / 100',
+      evaluation_status: allPassed ? 'VERIFIED_PERFECT_PASS' : 'PARTIAL_PASS_REVIEW_REQUIRED',
+      recommended_score: `${passRate} / 100`,
       audit_hash: auditHash,
     },
   };

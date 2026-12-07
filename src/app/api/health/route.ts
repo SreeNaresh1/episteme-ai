@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import { getDb, getJournalMode } from '@/lib/db';
+import { apiErrorResponse } from '@/lib/security/apiErrors';
 
 export async function GET() {
   try {
-    const db = getDb();
-    const runsCount = db.prepare('SELECT COUNT(*) as count FROM runs').get() as { count: number };
-    const testsCount = db.prepare('SELECT COUNT(*) as count FROM test_results').get() as { count: number };
+    const db = await getDb();
+    const runsCount = await db.get<{ count: number }>('SELECT COUNT(*) as count FROM runs');
+    const testsCount = await db.get<{ count: number }>('SELECT COUNT(*) as count FROM test_results');
+    const journalMode = await getJournalMode();
 
     return NextResponse.json({
       status: 'healthy',
@@ -14,22 +16,19 @@ export async function GET() {
       timestamp: new Date().toISOString(),
       database: {
         status: 'connected',
-        journal_mode: 'WAL',
-        total_runs: runsCount.count,
-        total_tests_executed: testsCount.count,
+        storage_backend: db.mode,
+        journal_mode: journalMode,
+        total_runs: Number(runsCount?.count ?? 0),
+        total_tests_executed: Number(testsCount?.count ?? 0),
       },
       engines: {
-        crawler: 'Anti-Scraping Resilient Modern Sec-Ch-Ua Crawler',
+        crawler: 'SSRF-Guarded Anti-Scraping Resilient Modern Sec-Ch-Ua Crawler',
         dom_inspector: 'Cheerio Headless Parser v1.2.0',
-        platform_enrollment: 'Live 1-Click Coursera Free Audit & Calendar Dispatcher',
+        platform_enrollment: 'Coursera Free Audit & Google Calendar Deep-Link Dispatcher',
         reasoning: 'Google Gemini 2.0 Flash + Prerequisite Topological DAG Solver',
       },
     });
   } catch (err) {
-    return NextResponse.json(
-      { status: 'unhealthy', error: String(err) },
-      { status: 500 }
-    );
+    return apiErrorResponse(err, 'Service health check failed', 503);
   }
 }
-

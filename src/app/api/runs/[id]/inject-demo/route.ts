@@ -1,32 +1,48 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-
-function generateId() {
-  return Math.random().toString(36).substring(2) + Date.now().toString(36);
-}
+import { generateId } from '@/lib/security/ids';
+import { getExistingSessionId } from '@/lib/security/session';
+import { canAccessRun, isDemoToolsAllowed } from '@/lib/security/adminAuth';
+import { apiErrorResponse } from '@/lib/security/apiErrors';
 
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    if (!isDemoToolsAllowed(req)) {
+      return NextResponse.json(
+        { error: 'Demo injection is disabled in production.' },
+        { status: 403 }
+      );
+    }
+
     const { id } = await params;
     let type: 'udemy' | 'broken' = 'udemy';
     try {
-      const body = await req.json() as { type?: 'udemy' | 'broken' };
+      const body = (await req.json()) as { type?: 'udemy' | 'broken' };
       if (body?.type === 'broken') type = 'broken';
     } catch {
-      // Default to udemy if body is empty or not JSON
       type = 'udemy';
     }
 
-    const db = getDb();
-    const run = db.prepare('SELECT id, goal FROM runs WHERE id = ?').get(id) as { id: string; goal: string } | undefined;
+    const db = await getDb();
+    const run = await db.get<{ id: string; owner_id: string | null; goal: string }>(
+      'SELECT id, owner_id, goal FROM runs WHERE id = ?',
+      id
+    );
     if (!run) {
       return NextResponse.json({ error: 'Run not found' }, { status: 404 });
     }
 
-    const firstWeek = db.prepare('SELECT id, week_number FROM weeks WHERE run_id = ? ORDER BY week_number ASC LIMIT 1').get(id) as { id: string; week_number: number } | undefined;
+    if (!canAccessRun(req, run.owner_id, getExistingSessionId(req))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    const firstWeek = await db.get<{ id: string; week_number: number }>(
+      'SELECT id, week_number FROM weeks WHERE run_id = ? ORDER BY week_number ASC LIMIT 1',
+      id
+    );
     if (!firstWeek) {
       return NextResponse.json({ error: 'No weeks found for this run' }, { status: 400 });
     }
@@ -58,13 +74,18 @@ export async function POST(
         url = 'https://www.udemy.com/course/ui-ux-web-design-using-adobe-xd/';
       }
 
-      db.transaction(() => {
-        db.prepare(`
-          INSERT INTO resources (id, week_id, run_id, title, url, platform, is_free, link_status)
-          VALUES (?, ?, ?, ?, ?, 'Udemy', 0, 'unchecked')
-        `).run(rid, firstWeek.id, id, title, url);
-        db.prepare("UPDATE runs SET status = 'needs_review', updated_at = datetime('now') WHERE id = ?").run(id);
-      })();
+      await db.transaction(async (tx) => {
+        await tx.run(
+          `INSERT INTO resources (id, week_id, run_id, title, url, platform, is_free, link_status)
+           VALUES (?, ?, ?, ?, ?, 'Udemy', 0, 'unchecked')`,
+          rid,
+          firstWeek.id,
+          id,
+          title,
+          url
+        );
+        await tx.run("UPDATE runs SET status = 'needs_review', updated_at = datetime('now') WHERE id = ?", id);
+      });
 
       return NextResponse.json({
         success: true,
@@ -76,13 +97,18 @@ export async function POST(
     } else {
       const title = 'Advanced Data Structures & Algorithms [Dead Link / 404 Simulation]';
       const url = 'https://this-course-does-not-exist-learnpath-tc3.invalid/algorithms';
-      db.transaction(() => {
-        db.prepare(`
-          INSERT INTO resources (id, week_id, run_id, title, url, platform, is_free, link_status)
-          VALUES (?, ?, ?, ?, ?, 'Unknown', 1, 'unchecked')
-        `).run(rid, firstWeek.id, id, title, url);
-        db.prepare("UPDATE runs SET status = 'needs_review', updated_at = datetime('now') WHERE id = ?").run(id);
-      })();
+      await db.transaction(async (tx) => {
+        await tx.run(
+          `INSERT INTO resources (id, week_id, run_id, title, url, platform, is_free, link_status)
+           VALUES (?, ?, ?, ?, ?, 'Unknown', 1, 'unchecked')`,
+          rid,
+          firstWeek.id,
+          id,
+          title,
+          url
+        );
+        await tx.run("UPDATE runs SET status = 'needs_review', updated_at = datetime('now') WHERE id = ?", id);
+      });
 
       return NextResponse.json({
         success: true,
@@ -93,7 +119,6 @@ export async function POST(
       });
     }
   } catch (err) {
-    console.error('inject-demo error:', err);
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return apiErrorResponse(err, 'Failed to inject demo resource', 500);
   }
 }

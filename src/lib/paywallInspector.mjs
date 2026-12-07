@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio';
+import { safeFetch } from './security/urlGuard.mjs';
 
 const MODERN_USER_AGENTS = [
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -47,9 +48,10 @@ const FREE_ALLOWLIST_HOSTS = [
 ];
 
 /**
- * Perform HTTP fetch with browser headers, AbortController timeout, and redirect handling.
+ * Perform SSRF-safe HTTP fetch with browser headers, AbortController timeout, and manual redirect verification.
  */
-export async function resilientHttpFetch(url, timeoutMs = 4500) {
+export async function resilientHttpFetch(url, timeoutMs = 4500, options = {}) {
+  const { allowTestNet = false } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -70,16 +72,17 @@ export async function resilientHttpFetch(url, timeoutMs = 4500) {
   };
 
   try {
-    const response = await fetch(url, {
+    const response = await safeFetch(url, {
       method: 'GET',
       headers,
       signal: controller.signal,
-      redirect: 'follow',
+      allowTestNet,
+      maxRedirects: 5,
     });
     clearTimeout(timer);
 
     const status = response.status;
-    const finalUrl = response.url || url;
+    const finalUrl = response.resolvedFinalUrl || response.url || url;
 
     if (status === 403 || status === 429) {
       return {
@@ -208,4 +211,3 @@ export function inspectHtmlForPaywalls(html, url) {
     is_accessible_for_free_schema,
   };
 }
-

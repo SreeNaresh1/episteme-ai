@@ -1,22 +1,40 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { runOrganizerAudit } from '@/lib/organizerAudit';
 import { getDb } from '@/lib/db';
-import fs from 'fs';
-import path from 'path';
+import { generateId } from '@/lib/security/ids';
+import { checkRateLimit } from '@/lib/security/rateLimit';
+import { isDemoToolsAllowed } from '@/lib/security/adminAuth';
+import { apiErrorResponse } from '@/lib/security/apiErrors';
+import fs from 'node:fs';
+import path from 'node:path';
 
-export async function POST() {
+export const maxDuration = 60;
+
+export async function POST(req: NextRequest) {
   try {
-    const report = await runOrganizerAudit();
-    const db = getDb();
+    if (!isDemoToolsAllowed(req)) {
+      return NextResponse.json(
+        { error: 'Audit mutation endpoint is restricted in production.' },
+        { status: 403 }
+      );
+    }
 
-    // Persist to database
-    const logId = Math.random().toString(36).substring(2) + Date.now().toString(36);
-    db.prepare(`
-      INSERT INTO organizer_audit_logs (
+    const limited = checkRateLimit(req, {
+      bucket: 'organizer-audit',
+      limit: 10,
+      windowMs: 60_000,
+    });
+    if (limited) return limited;
+
+    const report = await runOrganizerAudit();
+    const db = await getDb();
+
+    const logId = generateId();
+    await db.run(
+      `INSERT INTO organizer_audit_logs (
         id, suite_name, policy, total_checks, passed_checks,
         pass_rate_percentage, duration_ms, audit_hash, report_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       logId,
       report.suite_name,
       report.policy,
@@ -28,17 +46,19 @@ export async function POST() {
       JSON.stringify(report)
     );
 
-    // Save JSON log artifact for organizer download & CLI inspection
-    try {
-      const logDir = path.join(process.cwd(), 'data');
-      if (!fs.existsSync(logDir)) fs.mkdirSync(logDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(logDir, 'organizer_audit_log.json'),
-        JSON.stringify(report, null, 2),
-        'utf-8'
-      );
-    } catch (e) {
-      console.warn('Could not write organizer_audit_log.json artifact to disk:', e);
+    // Best-effort local JSON artifact for CLI inspection (skipped safely in read-only serverless)
+    if (process.env.VERCEL !== '1') {
+      try {
+        const logDir = path.join(process.cwd(), 'data');
+        if (!fs.existsSync(logDir)) fs.mkdirSync(logDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(logDir, 'organizer_audit_log.json'),
+          JSON.stringify(report, null, 2),
+          'utf-8'
+        );
+      } catch {
+        // Non-fatal on read-only filesystems
+      }
     }
 
     return NextResponse.json({
@@ -47,25 +67,19 @@ export async function POST() {
       report,
     });
   } catch (err) {
-    console.error('Organizer audit run error:', err);
-    return NextResponse.json(
-      { error: 'Failed to execute organizer audit', detail: String(err) },
-      { status: 500 }
-    );
+    return apiErrorResponse(err, 'Failed to execute organizer audit', 500);
   }
 }
 
 export async function GET() {
   try {
-    const db = getDb();
-    const logs = db.prepare(`
-      SELECT * FROM organizer_audit_logs ORDER BY created_at DESC LIMIT 10
-    `).all();
+    const db = await getDb();
+    const logs = await db.all(
+      `SELECT * FROM organizer_audit_logs ORDER BY created_at DESC LIMIT 10`
+    );
 
     return NextResponse.json({ logs });
   } catch (err) {
-    console.error('Organizer audit GET error:', err);
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    return apiErrorResponse(err, 'Failed to load organizer audit logs', 500);
   }
 }
-

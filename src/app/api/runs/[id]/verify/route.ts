@@ -1,42 +1,72 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { checkAllLinks, verifyReplacement } from '@/lib/linkChecker';
+import { generateId } from '@/lib/security/ids';
+import { checkRateLimit } from '@/lib/security/rateLimit';
+import { getExistingSessionId } from '@/lib/security/session';
+import { canAccessRun } from '@/lib/security/adminAuth';
+import { apiErrorResponse } from '@/lib/security/apiErrors';
 
-function generateId() {
-  return Math.random().toString(36).substring(2) + Date.now().toString(36);
-}
+export const maxDuration = 60;
 
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = await params;
-    const db = getDb();
+    const limited = checkRateLimit(req, {
+      bucket: 'runs-verify',
+      limit: 15,
+      windowMs: 60_000,
+    });
+    if (limited) return limited;
 
-    const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as {
-      id: string; goal: string; status: string;
-    } | undefined;
+    const { id } = await params;
+    const db = await getDb();
+
+    const run = await db.get<{
+      id: string;
+      owner_id: string | null;
+      goal: string;
+      status: string;
+    }>('SELECT id, owner_id, goal, status FROM runs WHERE id = ?', id);
     if (!run) {
       return NextResponse.json({ error: 'Run not found' }, { status: 404 });
     }
 
-    // Fetch all resources — include topic hint from the week's title for relevance
-    const resources = db.prepare(`
-      SELECT r.id, r.url, r.title, r.week_id, w.title as week_title
-      FROM resources r
-      JOIN weeks w ON r.week_id = w.id
-      WHERE r.run_id = ? AND (r.link_status = 'unchecked' OR r.link_status IS NULL OR r.link_status = '')
-    `).all(id) as { id: string; url: string; title: string; week_id: string; week_title: string }[];
+    if (!canAccessRun(req, run.owner_id, getExistingSessionId(req))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    const resources = await db.all<{
+      id: string;
+      url: string;
+      title: string;
+      week_id: string;
+      week_title: string;
+    }>(
+      `SELECT r.id, r.url, r.title, r.week_id, w.title as week_title
+       FROM resources r
+       JOIN weeks w ON r.week_id = w.id
+       WHERE r.run_id = ? AND (r.link_status = 'unchecked' OR r.link_status IS NULL OR r.link_status = '')`,
+      id
+    );
 
     if (resources.length === 0) {
       return NextResponse.json({
         message: 'All resources already checked. No pending verifications.',
-        summary: { total: 0, live_free: 0, live_unknown: 0, paid: 0, broken: 0, unknown: 0, replacements_inserted: 0 },
+        summary: {
+          total: 0,
+          live_free: 0,
+          live_unknown: 0,
+          paid: 0,
+          broken: 0,
+          unknown: 0,
+          replacements_inserted: 0,
+        },
       });
     }
 
-    // Check all links (batched, with topic hints)
     const resourcesWithHints = resources.map((r) => ({
       id: r.id,
       url: r.url,
@@ -54,37 +84,11 @@ export async function POST(
       replacements_inserted: 0,
     };
 
-    const updateResource = db.prepare(`
-      UPDATE resources
-      SET link_status = ?,
-          link_checked_at = ?,
-          link_http_status = ?,
-          is_free = ?,
-          classification_reason = ?
-      WHERE id = ?
-    `);
-
-    const insertReplacement = db.prepare(`
-      INSERT INTO resources
-        (id, week_id, run_id, title, url, platform, is_free, link_status,
-         link_checked_at, link_http_status, classification_reason, replaced_by, replacement_reason,
-         discovery_method, free_confidence, dom_evidence)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    const markOriginalReplaced = db.prepare(`
-      UPDATE resources
-      SET replaced_by = ?, replacement_reason = ?
-      WHERE id = ?
-    `);
-
-    // Collect items needing replacement verification
-    const itemsNeedingReplacement = resources.filter(res => {
+    const itemsNeedingReplacement = resources.filter((res) => {
       const r = results.get(res.id);
       return r && r.replacement && (r.status === 'paid' || r.status === 'broken');
     });
 
-    // Verify all needed replacements in parallel
     const verifiedReplacements = new Map<string, Awaited<ReturnType<typeof verifyReplacement>>>();
     if (itemsNeedingReplacement.length > 0) {
       await Promise.all(
@@ -100,21 +104,36 @@ export async function POST(
 
     let needsReview = false;
 
-    // Execute all DB writes inside a single atomic transaction
-    db.transaction(() => {
+    await db.transaction(async (tx) => {
       for (const res of resources) {
         const result = results.get(res.id);
         if (!result) continue;
 
         switch (result.status) {
-          case 'live_free':    summary.live_free++;    break;
-          case 'live_unknown': summary.live_unknown++; break;
-          case 'paid':         summary.paid++;         break;
-          case 'broken':       summary.broken++;       break;
-          default:             summary.unknown++;
+          case 'live_free':
+            summary.live_free++;
+            break;
+          case 'live_unknown':
+            summary.live_unknown++;
+            break;
+          case 'paid':
+            summary.paid++;
+            break;
+          case 'broken':
+            summary.broken++;
+            break;
+          default:
+            summary.unknown++;
         }
 
-        updateResource.run(
+        await tx.run(
+          `UPDATE resources
+           SET link_status = ?,
+               link_checked_at = ?,
+               link_http_status = ?,
+               is_free = ?,
+               classification_reason = ?
+           WHERE id = ?`,
           result.status,
           result.checked_at,
           result.http_status ?? null,
@@ -127,10 +146,16 @@ export async function POST(
         if (verified) {
           if (
             verified.verification &&
-            (verified.verification.status === 'live_free' || verified.verification.status === 'live_unknown')
+            (verified.verification.status === 'live_free' ||
+              verified.verification.status === 'live_unknown')
           ) {
             const replId = generateId();
-            insertReplacement.run(
+            await tx.run(
+              `INSERT INTO resources
+                (id, week_id, run_id, title, url, platform, is_free, link_status,
+                 link_checked_at, link_http_status, classification_reason, replaced_by, replacement_reason,
+                 discovery_method, free_confidence, dom_evidence)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               replId,
               res.week_id,
               id,
@@ -148,22 +173,34 @@ export async function POST(
               verified.free_confidence_score ?? 1.0,
               JSON.stringify(verified.dom_evidence || {})
             );
-            markOriginalReplaced.run(verified.url, verified.reason, res.id);
+            await tx.run(
+              'UPDATE resources SET replaced_by = ?, replacement_reason = ? WHERE id = ?',
+              verified.url,
+              verified.reason,
+              res.id
+            );
             summary.replacements_inserted++;
           } else {
             const failReason = verified.verification
               ? `Replacement at ${verified.url} also unavailable (${verified.verification.status}). Manual review required.`
               : 'Replacement could not be verified. Manual review required.';
-            markOriginalReplaced.run(null, failReason, res.id);
+            await tx.run(
+              'UPDATE resources SET replaced_by = ?, replacement_reason = ? WHERE id = ?',
+              null,
+              failReason,
+              res.id
+            );
           }
         }
       }
 
-      // Determine run health
       needsReview = summary.paid + summary.broken + summary.live_unknown > 0;
-      db.prepare("UPDATE runs SET status = ?, updated_at = datetime('now') WHERE id = ?")
-        .run(needsReview ? 'needs_review' : 'verified', id);
-    })();
+      await tx.run(
+        "UPDATE runs SET status = ?, updated_at = datetime('now') WHERE id = ?",
+        needsReview ? 'needs_review' : 'verified',
+        id
+      );
+    });
 
     return NextResponse.json({
       summary,
@@ -171,10 +208,6 @@ export async function POST(
       checked_at: new Date().toISOString(),
     });
   } catch (err) {
-    console.error('Verify error:', err);
-    return NextResponse.json(
-      { error: 'Verification failed', detail: String(err) },
-      { status: 500 }
-    );
+    return apiErrorResponse(err, 'Link verification failed', 500);
   }
 }

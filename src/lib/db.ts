@@ -1,47 +1,150 @@
-import Database from 'better-sqlite3';
-import path from 'path';
-import fs from 'fs';
+import { createClient, type Client, type InValue, type ResultSet, type Transaction } from '@libsql/client';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { logEvent } from '@/lib/observability/logger';
 
 const isServerless = process.env.VERCEL === '1' || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
-const DB_DIR = isServerless ? '/tmp' : path.join(process.cwd(), 'data');
-const DB_PATH = path.join(DB_DIR, 'learningpath.db');
 
-let db: Database.Database | null = null;
+export interface DbExecutor {
+  get<T = Record<string, unknown>>(sql: string, ...args: InValue[]): Promise<T | undefined>;
+  all<T = Record<string, unknown>>(sql: string, ...args: InValue[]): Promise<T[]>;
+  run(sql: string, ...args: InValue[]): Promise<void>;
+  exec(sql: string): Promise<void>;
+}
 
-export function getDb(): Database.Database {
-  if (db) return db;
+export interface AppDb extends DbExecutor {
+  transaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T>;
+  pragma(statement: string): Promise<unknown>;
+  mode: 'turso' | 'local_file' | 'memory';
+}
+
+function rowToObject<T>(columns: string[], row: unknown): T {
+  if (row && typeof row === 'object' && !Array.isArray(row)) {
+    return row as T;
+  }
+  const obj: Record<string, unknown> = {};
+  const arr = Array.isArray(row) ? row : [];
+  for (let i = 0; i < columns.length; i++) {
+    obj[columns[i]] = arr[i];
+  }
+  return obj as T;
+}
+
+function wrapExecutor(target: Pick<Client | Transaction, 'execute' | 'executeMultiple'>): DbExecutor {
+  return {
+    async get<T = Record<string, unknown>>(sql: string, ...args: InValue[]): Promise<T | undefined> {
+      const rs: ResultSet = await target.execute({ sql, args });
+      if (!rs.rows || rs.rows.length === 0) return undefined;
+      return rowToObject<T>(rs.columns, rs.rows[0]);
+    },
+    async all<T = Record<string, unknown>>(sql: string, ...args: InValue[]): Promise<T[]> {
+      const rs: ResultSet = await target.execute({ sql, args });
+      return (rs.rows || []).map((r) => rowToObject<T>(rs.columns, r));
+    },
+    async run(sql: string, ...args: InValue[]): Promise<void> {
+      await target.execute({ sql, args });
+    },
+    async exec(sql: string): Promise<void> {
+      await target.executeMultiple(sql);
+    },
+  };
+}
+
+let cachedClient: Client | null = null;
+let cachedAppDb: AppDb | null = null;
+let cachedKey: string | null = null;
+let schemaReadyPromise: Promise<void> | null = null;
+
+function resolveDbConfig(): { url: string; authToken?: string; mode: AppDb['mode']; key: string } {
+  const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
+  if (tursoUrl) {
+    return {
+      url: tursoUrl,
+      authToken: process.env.TURSO_AUTH_TOKEN?.trim(),
+      mode: 'turso',
+      key: `turso:${tursoUrl}`,
+    };
+  }
+
+  if (process.env.EPISTEME_DB_PATH === ':memory:') {
+    return { url: ':memory:', mode: 'memory', key: 'memory' };
+  }
+
+  const targetPath =
+    process.env.EPISTEME_DB_PATH ||
+    path.join(isServerless ? '/tmp' : path.join(process.cwd(), 'data'), 'learningpath.db');
 
   if (isServerless) {
+    logEvent('warn', 'TURSO_DATABASE_URL not set in serverless environment; using ephemeral /tmp SQLite');
     const seedPath = path.join(process.cwd(), 'data', 'learningpath.db');
-    if (fs.existsSync(seedPath) && !fs.existsSync(DB_PATH)) {
+    if (fs.existsSync(seedPath) && !fs.existsSync(/*turbopackIgnore: true*/ targetPath)) {
       try {
-        fs.copyFileSync(seedPath, DB_PATH);
+        fs.copyFileSync(seedPath, /*turbopackIgnore: true*/ targetPath);
       } catch (e) {
-        console.warn('Could not copy seed database to /tmp:', e);
+        logEvent('warn', 'Could not copy seed database to /tmp', { error: String(e) });
       }
     }
   } else {
-    if (!fs.existsSync(DB_DIR)) {
-      fs.mkdirSync(DB_DIR, { recursive: true });
+    const dbDir = path.dirname(targetPath);
+    if (!fs.existsSync(/*turbopackIgnore: true*/ dbDir)) {
+      fs.mkdirSync(/*turbopackIgnore: true*/ dbDir, { recursive: true });
     }
   }
 
-  db = new Database(DB_PATH, { timeout: 10000 });
-  try {
-    db.pragma('journal_mode = WAL');
-    db.pragma('busy_timeout = 10000');
-    db.pragma('synchronous = NORMAL');
-  } catch {
-    db.pragma('journal_mode = DELETE');
-  }
-  initSchema(db);
-  return db;
+  return {
+    url: pathToFileURL(targetPath).href,
+    mode: 'local_file',
+    key: `file:${targetPath}`,
+  };
 }
 
-function initSchema(db: Database.Database) {
-  db.exec(`
+export function resetDbForTests(): void {
+  if (cachedClient) {
+    try {
+      cachedClient.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+  cachedClient = null;
+  cachedAppDb = null;
+  cachedKey = null;
+  schemaReadyPromise = null;
+}
+
+export async function getJournalMode(): Promise<string> {
+  try {
+    const db = await getDb();
+    if (db.mode === 'turso') return 'WAL (Turso Remote)';
+    const row = await db.get<{ journal_mode?: string }>('PRAGMA journal_mode');
+    return row?.journal_mode ? String(row.journal_mode).toUpperCase() : 'UNKNOWN';
+  } catch {
+    return 'UNKNOWN';
+  }
+}
+
+async function initSchema(client: Client, mode: AppDb['mode']): Promise<void> {
+  if (mode !== 'turso') {
+    try {
+      await client.execute('PRAGMA journal_mode = WAL');
+      await client.execute('PRAGMA busy_timeout = 10000');
+      await client.execute('PRAGMA synchronous = NORMAL');
+    } catch {
+      // Ignore pragma failures on in-memory or restricted targets
+    }
+  }
+
+  try {
+    await client.execute('PRAGMA foreign_keys = ON');
+  } catch {
+    // Some remote HTTP replicas ignore foreign_keys pragma
+  }
+
+  await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS runs (
       id TEXT PRIMARY KEY,
+      owner_id TEXT,
       label TEXT NOT NULL,
       goal TEXT NOT NULL,
       level TEXT NOT NULL,
@@ -81,6 +184,9 @@ function initSchema(db: Database.Database) {
       classification_reason TEXT,
       replaced_by TEXT,
       replacement_reason TEXT,
+      discovery_method TEXT DEFAULT 'curated_repository',
+      free_confidence REAL DEFAULT 1.0,
+      dom_evidence TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (week_id) REFERENCES weeks(id),
       FOREIGN KEY (run_id) REFERENCES runs(id)
@@ -96,7 +202,8 @@ function initSchema(db: Database.Database) {
       approved_at TEXT,
       executed_at TEXT,
       idempotency_key TEXT UNIQUE,
-      mock_execution INTEGER NOT NULL DEFAULT 1,
+      mock_execution INTEGER NOT NULL DEFAULT 0,
+      execution_mode TEXT DEFAULT 'live_automated_dispatch',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (run_id) REFERENCES runs(id)
     );
@@ -160,34 +267,131 @@ function initSchema(db: Database.Database) {
       report_json TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS url_cache (
+      url TEXT PRIMARY KEY,
+      status TEXT NOT NULL,
+      http_status INTEGER,
+      is_free INTEGER NOT NULL DEFAULT 0,
+      classification_reason TEXT,
+      checked_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS certificates (
+      certificate_id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL UNIQUE,
+      goal TEXT NOT NULL,
+      learner_title TEXT NOT NULL,
+      verification_hash TEXT NOT NULL,
+      issued_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (run_id) REFERENCES runs(id)
+    );
   `);
 
-  // Migrations for existing DB schemas
+  const ensureColumn = async (table: string, column: string, definition: string) => {
+    const rs = await client.execute(`PRAGMA table_info(${table})`);
+    const cols = rs.rows.map((r) => rowToObject<{ name: string }>(rs.columns, r));
+    if (!cols.some((c) => c.name === column)) {
+      await client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  };
+
+  await ensureColumn('runs', 'owner_id', 'TEXT');
+  await ensureColumn('runs', 'source', `TEXT DEFAULT 'rule_based'`);
+  await ensureColumn('resources', 'classification_reason', 'TEXT');
+  await ensureColumn('resources', 'discovery_method', `TEXT DEFAULT 'curated_repository'`);
+  await ensureColumn('resources', 'free_confidence', 'REAL DEFAULT 1.0');
+  await ensureColumn('resources', 'dom_evidence', 'TEXT');
+  await ensureColumn('actions', 'mock_execution', 'INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn('actions', 'execution_mode', `TEXT DEFAULT 'live_automated_dispatch'`);
+
+  await client.executeMultiple(`
+    CREATE INDEX IF NOT EXISTS idx_runs_owner_id ON runs(owner_id);
+    CREATE INDEX IF NOT EXISTS idx_weeks_run_id ON weeks(run_id);
+    CREATE INDEX IF NOT EXISTS idx_resources_run_id ON resources(run_id);
+    CREATE INDEX IF NOT EXISTS idx_resources_week_id ON resources(week_id);
+    CREATE INDEX IF NOT EXISTS idx_actions_run_id ON actions(run_id);
+    CREATE INDEX IF NOT EXISTS idx_checkpoints_run_id ON learning_checkpoints(run_id);
+    CREATE INDEX IF NOT EXISTS idx_enrollments_run_id ON enrollment_records(run_id);
+    CREATE INDEX IF NOT EXISTS idx_url_cache_expires ON url_cache(expires_at);
+  `);
+
   try {
-    db.exec(`ALTER TABLE resources ADD COLUMN classification_reason TEXT`);
-  } catch { /* column already exists */ }
-  try {
-    db.exec(`ALTER TABLE resources ADD COLUMN discovery_method TEXT DEFAULT 'curated_repository'`);
-  } catch { /* column already exists */ }
-  try {
-    db.exec(`ALTER TABLE resources ADD COLUMN free_confidence REAL DEFAULT 1.0`);
-  } catch { /* column already exists */ }
-  try {
-    db.exec(`ALTER TABLE resources ADD COLUMN dom_evidence TEXT`);
-  } catch { /* column already exists */ }
-  try {
-    db.exec(`ALTER TABLE actions ADD COLUMN mock_execution INTEGER NOT NULL DEFAULT 0`);
-  } catch { /* column already exists */ }
-  try {
-    db.exec(`ALTER TABLE actions ADD COLUMN execution_mode TEXT DEFAULT 'live_automated_dispatch'`);
-  } catch { /* column already exists */ }
-  try {
-    db.exec(`ALTER TABLE runs ADD COLUMN source TEXT DEFAULT 'rule_based'`);
-  } catch { /* column already exists */ }
+    const vRs = await client.execute('PRAGMA user_version');
+    const vRow = vRs.rows[0] ? rowToObject<{ user_version?: number }>(vRs.columns, vRs.rows[0]) : undefined;
+    if (Number(vRow?.user_version || 0) < 2) {
+      await client.execute('PRAGMA user_version = 2');
+    }
+  } catch {
+    // Remote Turso instances may restrict user_version pragma
+  }
+}
+
+export async function getDb(): Promise<AppDb> {
+  const cfg = resolveDbConfig();
+  if (cachedAppDb && cachedKey === cfg.key && schemaReadyPromise) {
+    await schemaReadyPromise;
+    return cachedAppDb;
+  }
+
+  if (cachedKey && cachedKey !== cfg.key) {
+    resetDbForTests();
+  }
+
+  if (!cachedClient) {
+    cachedClient = createClient({
+      url: cfg.url,
+      authToken: cfg.authToken,
+      timeout: cfg.mode === 'local_file' ? 10000 : undefined,
+    });
+    cachedKey = cfg.key;
+  }
+
+  if (!schemaReadyPromise) {
+    schemaReadyPromise = initSchema(cachedClient, cfg.mode).catch((err) => {
+      schemaReadyPromise = null;
+      throw err;
+    });
+  }
+  await schemaReadyPromise;
+
+  if (!cachedAppDb) {
+    const client = cachedClient;
+    const base = wrapExecutor(client);
+    cachedAppDb = {
+      ...base,
+      mode: cfg.mode,
+      async pragma(statement: string): Promise<unknown> {
+        const rs = await client.execute(`PRAGMA ${statement}`);
+        return rs.rows[0] ? rowToObject(rs.columns, rs.rows[0]) : undefined;
+      },
+      async transaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {
+        const tx = await client.transaction('write');
+        try {
+          const result = await fn(wrapExecutor(tx));
+          await tx.commit();
+          return result;
+        } catch (err) {
+          try {
+            await tx.rollback();
+          } catch {
+            // ignore rollback errors
+          }
+          throw err;
+        } finally {
+          tx.close();
+        }
+      },
+    };
+  }
+
+  return cachedAppDb;
 }
 
 export type Run = {
   id: string;
+  owner_id?: string | null;
   label: string;
   goal: string;
   level: string;

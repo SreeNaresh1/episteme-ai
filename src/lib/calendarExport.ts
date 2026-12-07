@@ -51,6 +51,11 @@ export function generateIcsCalendar(
     `X-WR-CALDESC:${escapeText(`Autonomous 100% Free Study Path for: ${goal}`)}`,
   ];
 
+  const batchUidSeed =
+    typeof globalThis !== 'undefined' && globalThis.crypto && 'randomUUID' in globalThis.crypto
+      ? globalThis.crypto.randomUUID().slice(0, 8)
+      : Date.now().toString(36);
+
   weeks.forEach((week, idx) => {
     const weekStart = new Date(nextSaturday.getTime() + idx * 7 * 24 * 60 * 60 * 1000);
     const durationHours = Math.max(1, week.hours_allocated || 5);
@@ -67,7 +72,7 @@ export function generateIcsCalendar(
 
     lines.push(
       'BEGIN:VEVENT',
-      `UID:episteme-${Date.now()}-w${week.week_number}-${idx}@episteme.ai`,
+      `UID:episteme-${batchUidSeed}-w${week.week_number}-${idx}@episteme.ai`,
       `DTSTAMP:${formatDate(new Date())}`,
       `DTSTART:${formatDate(weekStart)}`,
       `DTEND:${formatDate(weekEnd)}`,

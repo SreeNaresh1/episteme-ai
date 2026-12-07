@@ -13,6 +13,8 @@
  */
 
 import { discoverFreeWebAlternative } from './webDiscovery';
+import { safeFetch } from './security/urlGuard.mjs';
+import { getDb } from './db';
 
 export type LinkStatus = 'live_free' | 'live_unknown' | 'paid' | 'broken' | 'unknown';
 
@@ -35,7 +37,7 @@ export interface ReplacementResource {
   verification?: LinkCheckResult;
   discovery_method?: 'open_web_crawler' | 'open_syllabus_index' | 'curated_repository';
   free_confidence_score?: number;
-  dom_evidence?: any;
+  dom_evidence?: Record<string, unknown>;
   search_query_used?: string;
 }
 
@@ -408,10 +410,74 @@ function pickReplacement(
   };
 }
 
+async function readUrlCache(url: string): Promise<{
+  status: LinkStatus;
+  http_status: number | null;
+  is_free: boolean;
+  classification_reason: string;
+  checked_at: string;
+} | null> {
+  try {
+    const db = await getDb();
+    const row = await db.get<{
+      status: LinkStatus;
+      http_status: number | null;
+      is_free: number;
+      classification_reason: string | null;
+      checked_at: string;
+    }>(
+      `SELECT status, http_status, is_free, classification_reason, checked_at
+       FROM url_cache
+       WHERE url = ? AND expires_at > datetime('now')`,
+      url
+    );
+
+    if (!row) return null;
+    return {
+      status: row.status,
+      http_status: row.http_status,
+      is_free: Boolean(row.is_free),
+      classification_reason: row.classification_reason || 'Cached verification result',
+      checked_at: row.checked_at,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeUrlCache(result: LinkCheckResult): Promise<void> {
+  try {
+    const db = await getDb();
+    const ttlHours = result.status === 'live_free' || result.status === 'paid' ? 24 : 1;
+    const expiresAt = new Date(Date.now() + ttlHours * 60 * 60 * 1000).toISOString();
+    await db.run(
+      `INSERT INTO url_cache (url, status, http_status, is_free, classification_reason, checked_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(url) DO UPDATE SET
+         status = excluded.status,
+         http_status = excluded.http_status,
+         is_free = excluded.is_free,
+         classification_reason = excluded.classification_reason,
+         checked_at = excluded.checked_at,
+         expires_at = excluded.expires_at`,
+      result.url,
+      result.status,
+      result.http_status,
+      result.is_free ? 1 : 0,
+      result.classification_reason,
+      result.checked_at,
+      expiresAt
+    );
+  } catch {
+    // Non-fatal if cache write fails
+  }
+}
+
 // ─── Core link check ────────────────────────────────────────────────────────
 export async function checkLink(
   url: string,
-  topicHint?: string
+  topicHint?: string,
+  options?: { bypassCache?: boolean }
 ): Promise<LinkCheckResult> {
   const checked_at = new Date().toISOString();
 
@@ -441,12 +507,38 @@ export async function checkLink(
     }
   };
 
-  // Step 1: Perform live HTTP reachability check with modern anti-scraping headers
+  if (!options?.bypassCache) {
+    const cached = await readUrlCache(url);
+    if (cached) {
+      if (cached.status === 'paid' || cached.status === 'broken') {
+        const replacement = await getDiscoveredReplacement(cached.classification_reason);
+        return {
+          url,
+          status: cached.status,
+          http_status: cached.http_status,
+          checked_at: cached.checked_at,
+          is_free: false,
+          classification_reason: cached.classification_reason,
+          replacement,
+        };
+      }
+      return {
+        url,
+        status: cached.status,
+        http_status: cached.http_status,
+        checked_at: cached.checked_at,
+        is_free: cached.is_free,
+        classification_reason: cached.classification_reason,
+      };
+    }
+  }
+
+  // Step 1: Perform SSRF-safe live HTTP reachability check with modern headers
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
 
-    const response = await fetch(url, {
+    const response = await safeFetch(url, {
       method: 'HEAD',
       signal: controller.signal,
       headers: {
@@ -456,17 +548,21 @@ export async function checkLink(
         'Sec-Ch-Ua-Mobile': '?0',
         'Sec-Ch-Ua-Platform': '"Windows"',
       },
-      redirect: 'follow',
+      maxRedirects: 5,
     });
     clearTimeout(timer);
 
     const http_status = response.status;
-    const finalUrl = response.url || url;
+    const resolvedFinalUrl =
+      'resolvedFinalUrl' in response && typeof response.resolvedFinalUrl === 'string'
+        ? response.resolvedFinalUrl
+        : undefined;
+    const finalUrl = resolvedFinalUrl || response.url || url;
 
     // 1. Explicit 404 or 5xx: Unreachable/broken regardless of domain
     if (http_status === 404 || http_status >= 500) {
       const replacement = await getDiscoveredReplacement(`Original resource returned HTTP ${http_status}.`);
-      return {
+      const res: LinkCheckResult = {
         url,
         status: 'broken',
         http_status,
@@ -475,12 +571,14 @@ export async function checkLink(
         classification_reason: `HTTP ${http_status} response. Resource is unavailable or does not exist.`,
         replacement,
       };
+      await writeUrlCache(res);
+      return res;
     }
 
     // 2. Paid platform heuristic (reachability verified: responded 2xx/3xx or 401/403 paywall)
     if (isKnownPaidPlatform(url) || isKnownPaidPlatform(finalUrl)) {
       const replacement = await getDiscoveredReplacement(`Original resource at ${url} requires paid subscription.`);
-      return {
+      const res: LinkCheckResult = {
         url,
         status: 'paid',
         http_status,
@@ -490,12 +588,14 @@ export async function checkLink(
           'URL matches a known paid-subscription platform. Content requires purchase or subscription.',
         replacement,
       };
+      await writeUrlCache(res);
+      return res;
     }
 
     // 3. Other 4xx responses on non-paid domains
     if (http_status >= 400) {
       const replacement = await getDiscoveredReplacement(`Original resource returned HTTP ${http_status}.`);
-      return {
+      const res: LinkCheckResult = {
         url,
         status: 'broken',
         http_status,
@@ -504,11 +604,13 @@ export async function checkLink(
         classification_reason: `HTTP ${http_status} response. Resource is unavailable or access-restricted.`,
         replacement,
       };
+      await writeUrlCache(res);
+      return res;
     }
 
     // 4. 2xx/3xx: Accessible — check against verified free platform allow-list
     if (isKnownFreePlatform(url) || isKnownFreePlatform(finalUrl)) {
-      return {
+      const res: LinkCheckResult = {
         url,
         status: 'live_free',
         http_status,
@@ -517,10 +619,12 @@ export async function checkLink(
         classification_reason:
           `URL is reachable (HTTP ${http_status}) and matches a verified free platform.`,
       };
+      await writeUrlCache(res);
+      return res;
     }
 
     // 5. Accessible 2xx/3xx but not on verified-free allow-list
-    return {
+    const res: LinkCheckResult = {
       url,
       status: 'live_unknown',
       http_status,
@@ -529,23 +633,36 @@ export async function checkLink(
       classification_reason:
         `URL is reachable (HTTP ${http_status}) but the platform is not on the verified-free list. Manual review recommended.`,
     };
+    await writeUrlCache(res);
+    return res;
   } catch (err) {
-    // Network error, DNS failure (NXDOMAIN), or timeout
+    // Network error, DNS failure (NXDOMAIN), SSRF block, or timeout
     const isTimeout = err instanceof Error && err.name === 'AbortError';
+    const isSsrfBlocked = err instanceof Error && err.message.startsWith('SSRF_BLOCKED:');
     const replacement = await getDiscoveredReplacement(
-      isTimeout ? 'Original resource timed out.' : 'Original resource unreachable due to network/DNS error.'
+      isSsrfBlocked
+        ? 'Original resource blocked by network safety policy.'
+        : isTimeout
+          ? 'Original resource timed out.'
+          : 'Original resource unreachable due to network/DNS error.'
     );
-    return {
+    const res: LinkCheckResult = {
       url,
       status: 'broken',
       http_status: null,
       checked_at,
       is_free: false,
-      classification_reason: isTimeout
-        ? 'Request timed out after 4 s. Resource may be down or blocking automated requests.'
-        : `Network error: ${err instanceof Error ? err.message : String(err)}`,
+      classification_reason: isSsrfBlocked
+        ? err.message
+        : isTimeout
+          ? 'Request timed out after 4 s. Resource may be down or blocking automated requests.'
+          : `Network error: ${err instanceof Error ? err.message : String(err)}`,
       replacement,
     };
+    if (!isSsrfBlocked) {
+      await writeUrlCache(res);
+    }
+    return res;
   }
 }
 

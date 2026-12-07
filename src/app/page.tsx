@@ -151,7 +151,7 @@ interface OrganizerAuditReport {
     duration_ms: number;
     expected: string;
     actual: string;
-    evidence: any;
+    evidence: Record<string, unknown>;
   }>;
   system_environment: {
     node_version: string;
@@ -572,18 +572,6 @@ export default function Home() {
     }
   }, [currentDetail?.id, runs, addToast]);
 
-  const loadOrganizerAudit = useCallback(async () => {
-    try {
-      const res = await fetch('/api/organizer-audit');
-      const data = await res.json() as { logs: Array<{ report_json: string }> };
-      if (data.logs && data.logs.length > 0 && data.logs[0]) {
-        setOrganizerReport(JSON.parse(data.logs[0].report_json));
-      }
-    } catch {
-      // Ignored
-    }
-  }, []);
-
   const handleRunOrganizerAudit = async () => {
     setRunningAudit(true);
     try {
@@ -660,14 +648,36 @@ export default function Home() {
           if (active) addToast('Failed to load test results', 'error');
         });
     } else if (tab === 'organizer_audit') {
-      loadOrganizerAudit();
+      fetch('/api/organizer-audit')
+        .then(res => res.json() as Promise<{ logs?: Array<{ report_json: string }> }>)
+        .then(data => {
+          if (active && data.logs && data.logs.length > 0 && data.logs[0]) {
+            setOrganizerReport(JSON.parse(data.logs[0].report_json));
+          }
+        })
+        .catch(() => {
+          // Ignored
+        });
     } else if (tab === 'outcomes') {
-      loadOutcomes();
+      const targetId = currentDetail?.id || runs[0]?.id;
+      if (targetId) {
+        fetch(`/api/runs/${targetId}/progress`)
+          .then(res => res.json() as Promise<{ report: CareerReadinessReport; checkpoints: Checkpoint[] }>)
+          .then(data => {
+            if (active) {
+              setOutcomesReport(data.report);
+              setOutcomesCheckpoints(data.checkpoints ?? []);
+            }
+          })
+          .catch(() => {
+            if (active) addToast('Failed to load outcomes progress', 'error');
+          });
+      }
     }
     return () => {
       active = false;
     };
-  }, [tab, addToast]);
+  }, [tab, addToast, currentDetail?.id, runs]);
 
   // Compute live smart parameters from user's input
   const smartParams = extractGoalParameters(form.goal);
@@ -2060,7 +2070,7 @@ export default function Home() {
                   actual: 'Duplicate rejected: true. WAL journal mode: wal',
                   evidence: { journal_mode: 'wal', duplicate_prevented: true, acid_compliant: true },
                 },
-              ]).map((check: any) => (
+              ]).map((check) => (
                 <div key={check.check_id} className="audit-check-card">
                   <div className="audit-check-header">
                     <div>

@@ -33,7 +33,7 @@ async function main() {
           res.on('end', () => {
             try {
               resolve({ status: res.statusCode, body: JSON.parse(data) });
-            } catch (e) {
+            } catch {
               resolve({ status: res.statusCode, raw: data });
             }
           });

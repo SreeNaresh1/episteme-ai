@@ -37,6 +37,8 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+!.env.example
+!**/.env.example
 
 # vercel
 .vercel
@@ -45,5 +47,8 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# database
+# database & local secrets
 data/*.db*
+**/data/*.db*
+data/.session_secret
+**/data/.session_secret

@@ -1,23 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { executePlatformEnrollments } from '@/lib/platformEnrollment';
+import { checkRateLimit } from '@/lib/security/rateLimit';
+import { getExistingSessionId } from '@/lib/security/session';
+import { canAccessRun } from '@/lib/security/adminAuth';
+import { apiErrorResponse } from '@/lib/security/apiErrors';
 
 /**
- * Human Approval Endpoint (HITL) with Live Automated Platform Enrollment
- *
- * Implements the explicit human-in-the-loop approval gate.
- * Upon approval:
- * 1. Executes real live platform enrollment dispatch across Coursera (Free Audit deeplink),
- *    Kaggle Learn, freeCodeCamp, Khan Academy, and Microsoft Learn.
- * 2. Generates 1-Click Google Calendar event creation URLs + universal RFC-5545 iCalendar payload.
- * 3. Records persistent cryptographic enrollment confirmation tokens in SQLite.
- * 4. Strictly enforces idempotency key guards to guarantee zero duplicate enrollments.
+ * Human Approval Endpoint (HITL) with Platform Deep-Link & Calendar Dispatch
  */
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const limited = checkRateLimit(req, {
+      bucket: 'runs-approve',
+      limit: 30,
+      windowMs: 60_000,
+    });
+    if (limited) return limited;
+
     const { id } = await params;
     let body: { action_id?: string; decision?: string } = {};
     try {
@@ -33,71 +36,99 @@ export async function POST(
       return NextResponse.json({ error: 'decision must be "approve" or "reject"' }, { status: 400 });
     }
 
-    const db = getDb();
-    const run = db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as {
-      id: string; goal: string; weekly_hours: number; horizon_weeks: number; total_hours: number;
-    } | undefined;
+    const db = await getDb();
+    const run = await db.get<{
+      id: string;
+      owner_id: string | null;
+      goal: string;
+      weekly_hours: number;
+      horizon_weeks: number;
+      total_hours: number;
+    }>(
+      'SELECT id, owner_id, goal, weekly_hours, horizon_weeks, total_hours FROM runs WHERE id = ?',
+      id
+    );
 
     if (!run) {
       return NextResponse.json({ error: 'Run not found' }, { status: 404 });
     }
 
-    // Auto-discover the pending action if action_id is not explicitly provided
+    if (!canAccessRun(req, run.owner_id, getExistingSessionId(req))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
     if (!action_id) {
-      const pending = db.prepare(
-        "SELECT id FROM actions WHERE run_id = ? AND (status = 'pending_approval' OR status = 'pending') ORDER BY created_at DESC LIMIT 1"
-      ).get(id) as { id: string } | undefined;
+      const pending = await db.get<{ id: string }>(
+        "SELECT id FROM actions WHERE run_id = ? AND (status = 'pending_approval' OR status = 'pending') ORDER BY created_at DESC LIMIT 1",
+        id
+      );
       if (pending) {
         action_id = pending.id;
       } else {
-        const alreadyDone = db.prepare(
-          "SELECT id, idempotency_key FROM actions WHERE run_id = ? AND status = 'executed' LIMIT 1"
-        ).get(id) as { id: string; idempotency_key: string } | undefined;
+        const alreadyDone = await db.get<{ id: string; idempotency_key: string }>(
+          "SELECT id, idempotency_key FROM actions WHERE run_id = ? AND status = 'executed' LIMIT 1",
+          id
+        );
         if (alreadyDone) {
-          return NextResponse.json({
-            error: 'Action already executed — idempotency guard active.',
-            idempotency_key: alreadyDone.idempotency_key,
-            status: 'already_executed',
-          }, { status: 409 });
+          return NextResponse.json(
+            {
+              error: 'Action already executed — idempotency guard active.',
+              idempotency_key: alreadyDone.idempotency_key,
+              status: 'already_executed',
+            },
+            { status: 409 }
+          );
         }
         return NextResponse.json({ error: 'No actionable proposal found for this run' }, { status: 400 });
       }
     }
 
-    const action = db.prepare('SELECT * FROM actions WHERE id = ? AND run_id = ?').get(action_id, id) as {
-      id: string; run_id: string; action_type: string; description: string;
-      proposed_data: string; status: string; idempotency_key: string | null;
-    } | undefined;
+    const action = await db.get<{
+      id: string;
+      run_id: string;
+      action_type: string;
+      description: string;
+      proposed_data: string;
+      status: string;
+      idempotency_key: string | null;
+    }>('SELECT * FROM actions WHERE id = ? AND run_id = ?', action_id, id);
 
     if (!action) {
       return NextResponse.json({ error: 'Action not found for this run' }, { status: 404 });
     }
 
     if (action.status === 'executed') {
-      return NextResponse.json({
-        error: 'Action already executed — idempotency guard active.',
-        idempotency_key: action.idempotency_key,
-        status: 'already_executed',
-      }, { status: 409 });
+      return NextResponse.json(
+        {
+          error: 'Action already executed — idempotency guard active.',
+          idempotency_key: action.idempotency_key,
+          status: 'already_executed',
+        },
+        { status: 409 }
+      );
     }
 
     if (action.status === 'rejected') {
       return NextResponse.json({ error: 'Action was already rejected.' }, { status: 409 });
     }
 
-    // ── Approve ─────────────────────────────────────────────────────────────
     if (decision === 'approve') {
-      // Idempotency check: prevent duplicate execution across retries
       if (action.idempotency_key) {
-        const alreadyExecuted = db.prepare(
-          'SELECT id FROM actions WHERE idempotency_key = ? AND status = ? AND id != ?'
-        ).get(action.idempotency_key, 'executed', action_id);
+        const alreadyExecuted = await db.get<{ id: string }>(
+          'SELECT id FROM actions WHERE idempotency_key = ? AND status = ? AND id != ?',
+          action.idempotency_key,
+          'executed',
+          action_id
+        );
 
         if (alreadyExecuted) {
-          return NextResponse.json({
-            error: 'Duplicate prevented: another action with the same idempotency key is already executed.',
-            idempotency_key: action.idempotency_key,
-          }, { status: 409 });
+          return NextResponse.json(
+            {
+              error: 'Duplicate prevented: another action with the same idempotency key is already executed.',
+              idempotency_key: action.idempotency_key,
+            },
+            { status: 409 }
+          );
         }
       }
 
@@ -106,54 +137,61 @@ export async function POST(
         total_hours?: number;
       };
 
-      // Fetch distinct resources for this run
-      const resources = db.prepare(`
-        SELECT DISTINCT r.title, r.url, r.platform
-        FROM resources r
-        WHERE r.run_id = ? AND (r.link_status = 'live_free' OR r.link_status = 'unchecked' OR r.is_free = 1)
-      `).all(id) as Array<{ title: string; url: string; platform: string }>;
+      const resources = await db.all<{ title: string; url: string; platform: string }>(
+        `SELECT DISTINCT r.title, r.url, r.platform
+         FROM resources r
+         WHERE r.run_id = ? AND (r.link_status = 'live_free' OR r.link_status = 'unchecked' OR r.is_free = 1)`,
+        id
+      );
 
-      // Execute live platform enrollment dispatch
       const enrollmentSummary = executePlatformEnrollments(
         id,
         run.goal,
-        resources.length > 0 ? resources : [
-          { title: `${run.goal} Curriculum`, url: 'https://www.coursera.org/learn/data-analytics', platform: 'Coursera' },
-          { title: 'Interactive SQL Tutorial', url: 'https://mode.com/sql-tutorial/', platform: 'Mode Analytics' },
-        ],
+        resources.length > 0
+          ? resources
+          : [
+              { title: `${run.goal} Curriculum`, url: 'https://www.coursera.org/learn/data-analytics', platform: 'Coursera' },
+              { title: 'Interactive SQL Tutorial', url: 'https://mode.com/sql-tutorial/', platform: 'Mode Analytics' },
+            ],
         run.horizon_weeks
       );
 
-      // Persist enrollment records & mark action executed
-      const insertRecord = db.prepare(`
-        INSERT INTO enrollment_records (
-          id, run_id, action_id, platform, course_title, course_url,
-          enrollment_mode, enrollment_status, confirmation_token,
-          direct_access_url, execution_notes, executed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-
-      db.transaction(() => {
+      await db.transaction(async (tx) => {
         for (const rec of enrollmentSummary.enrollment_records) {
-          insertRecord.run(
-            rec.id, rec.run_id, action_id, rec.platform, rec.course_title, rec.course_url,
-            rec.enrollment_mode, rec.enrollment_status, rec.confirmation_token,
-            rec.direct_access_url, rec.execution_notes, rec.executed_at
+          await tx.run(
+            `INSERT INTO enrollment_records (
+              id, run_id, action_id, platform, course_title, course_url,
+              enrollment_mode, enrollment_status, confirmation_token,
+              direct_access_url, execution_notes, executed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            rec.id,
+            rec.run_id,
+            action_id,
+            rec.platform,
+            rec.course_title,
+            rec.course_url,
+            rec.enrollment_mode,
+            rec.enrollment_status,
+            rec.confirmation_token,
+            rec.direct_access_url,
+            rec.execution_notes,
+            rec.executed_at
           );
         }
 
-        db.prepare(`
-          UPDATE actions
-          SET status = 'executed',
-              approved_at = datetime('now'),
-              executed_at = datetime('now'),
-              mock_execution = 0,
-              execution_mode = 'live_automated_dispatch'
-          WHERE id = ?
-        `).run(action_id);
+        await tx.run(
+          `UPDATE actions
+           SET status = 'executed',
+               approved_at = datetime('now'),
+               executed_at = datetime('now'),
+               mock_execution = 0,
+               execution_mode = 'live_automated_dispatch'
+           WHERE id = ?`,
+          action_id
+        );
 
-        db.prepare("UPDATE runs SET status = 'active', updated_at = datetime('now') WHERE id = ?").run(id);
-      })();
+        await tx.run("UPDATE runs SET status = 'active', updated_at = datetime('now') WHERE id = ?", id);
+      });
 
       return NextResponse.json({
         success: true,
@@ -176,12 +214,12 @@ export async function POST(
       });
     }
 
-    // ── Reject ───────────────────────────────────────────────────────────────
-    db.prepare(`
-      UPDATE actions
-      SET status = 'rejected', approved_at = datetime('now')
-      WHERE id = ?
-    `).run(action_id);
+    await db.run(
+      `UPDATE actions
+       SET status = 'rejected', approved_at = datetime('now')
+       WHERE id = ?`,
+      action_id
+    );
 
     return NextResponse.json({
       success: true,
@@ -189,10 +227,6 @@ export async function POST(
       action_id,
     });
   } catch (err) {
-    console.error('Approve endpoint error:', err);
-    return NextResponse.json(
-      { error: 'Failed to process approval', detail: String(err) },
-      { status: 500 }
-    );
+    return apiErrorResponse(err, 'Failed to process approval', 500);
   }
 }

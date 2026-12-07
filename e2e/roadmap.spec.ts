@@ -7,7 +7,7 @@ import { test, expect } from '@playwright/test';
  * Runs without GEMINI_API_KEY — the app falls back to its deterministic
  * rule-based engine, so no LLM calls are made.
  */
-test('constrained roadmap matches the weekly and total hour budget', async ({ page, request }) => {
+test('constrained roadmap matches the weekly and total hour budget', async ({ page }) => {
   const weeklyHours = 6;
   const horizonWeeks = 12;
   const totalHours = weeklyHours * horizonWeeks;
@@ -52,7 +52,7 @@ test('constrained roadmap matches the weekly and total hour budget', async ({ pa
   await expect(stats.nth(2)).toHaveText(`${weeklyHours}h`);
 
   // Persisted run: week count, stored budget, and per-week allocation all match.
-  const runsBody = (await (await request.get('/api/runs')).json()) as {
+  const runsBody = (await (await page.request.get('/api/runs')).json()) as {
     runs: Array<{ id: string; label: string; weekly_hours: number; horizon_weeks: number; total_hours: number }>;
   };
   const run = runsBody.runs.find(r => r.label === label);
@@ -61,7 +61,7 @@ test('constrained roadmap matches the weekly and total hour budget', async ({ pa
   expect(run!.horizon_weeks).toBe(horizonWeeks);
   expect(run!.total_hours).toBe(totalHours);
 
-  const detail = (await (await request.get(`/api/runs/${run!.id}`)).json()) as {
+  const detail = (await (await page.request.get(`/api/runs/${run!.id}`)).json()) as {
     weeks: Array<{ week_number: number; hours_allocated: number }>;
   };
   expect(detail.weeks).toHaveLength(horizonWeeks);

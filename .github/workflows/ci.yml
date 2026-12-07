@@ -26,9 +26,17 @@ jobs:
       - name: TypeScript check
         run: npx tsc --noEmit
 
+      - name: ESLint check
+        run: npm run lint
+
+      - name: Automated unit & security tests
+        run: npm test
+
       - name: Cheerio paywall inspector self-test
         run: node scripts/check-url.mjs --self-test
 
       - name: Production Next.js build
         run: npm run build
 
+      - name: End-to-end production server verification
+        run: npm run test:e2e
