@@ -13,15 +13,16 @@ export interface LogContext {
  * Automatically forwards production error events to external alerting if configured.
  */
 export function logEvent(level: LogLevel, message: string, context: LogContext = {}): void {
+  const { cause_error, ...safeContext } = context;
   const payload = {
     ts: new Date().toISOString(),
     level,
     message,
-    ...context,
+    ...safeContext,
   };
 
   if (level === 'error' && process.env.NODE_ENV === 'production') {
-    reportExternalError(message, context);
+    reportExternalError(message, { ...safeContext, cause_error });
   }
 
   if (process.env.NODE_ENV === 'production') {
@@ -38,10 +39,10 @@ export function logEvent(level: LogLevel, message: string, context: LogContext =
 
   const tag = `[${level.toUpperCase()}]`;
   if (level === 'error') {
-    console.error(tag, message, context);
+    console.error(tag, message, safeContext);
   } else if (level === 'warn') {
-    console.warn(tag, message, context);
+    console.warn(tag, message, safeContext);
   } else {
-    console.log(tag, message, context);
+    console.log(tag, message, safeContext);
   }
 }

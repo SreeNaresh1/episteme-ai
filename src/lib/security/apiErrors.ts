@@ -16,6 +16,7 @@ export function apiErrorResponse(
     request_id: requestId,
     status,
     error: err instanceof Error ? err.message : String(err),
+    cause_error: err,
   });
 
   const body: { error: string; request_id: string; detail?: string } = {
