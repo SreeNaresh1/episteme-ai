@@ -12,7 +12,7 @@ export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   try {
-    const limited = checkRateLimit(req, {
+    const limited = await checkRateLimit(req, {
       bucket: 'runs-create',
       limit: 20,
       windowMs: 60_000,

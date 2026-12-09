@@ -6,7 +6,7 @@ import { checkRateLimit } from '@/lib/security/rateLimit';
 import { apiErrorResponse } from '@/lib/security/apiErrors';
 
 async function runVerification(req: NextRequest, rawUrl: string, rawTopic?: string) {
-  const limited = checkRateLimit(req, {
+  const limited = await checkRateLimit(req, {
     bucket: 'verify-url',
     limit: 30,
     windowMs: 60_000,

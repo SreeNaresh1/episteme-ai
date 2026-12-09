@@ -77,6 +77,8 @@ async function runE2E() {
     const health = await healthRes.json();
     assert.equal(health.status, 'healthy');
     assert.equal(health.database.journal_mode, 'WAL');
+    assert.equal(health.features.demo_tools_enabled, false);
+    assert.equal(health.features.cross_device_sync_enabled, true);
 
     const homeRes = await fetch(`${baseUrl}/`);
     assert.equal(homeRes.status, 200);
@@ -199,7 +201,46 @@ async function runE2E() {
       progressData.report.certificate.verification_hash
     );
 
-    console.log('E2E production server verification passed (all 9 checks green)');
+    // 6. Cross-Device Workspace Sync (generate -> claim -> single-use replay rejection)
+    const genSyncRes = await fetch(`${baseUrl}/api/session/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieA },
+      body: JSON.stringify({ action: 'generate' }),
+    });
+    assert.equal(genSyncRes.status, 200);
+    const genSync = await genSyncRes.json();
+    assert.match(genSync.sync_code, /^EPIS-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+
+    const claimSyncRes = await fetch(`${baseUrl}/api/session/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'claim', sync_code: genSync.sync_code }),
+    });
+    assert.equal(claimSyncRes.status, 200);
+    const claimSync = await claimSyncRes.json();
+    assert.equal(claimSync.success, true);
+    assert.equal(claimSync.runs_count, 1);
+
+    const cookieDeviceB = extractCookie(claimSyncRes, 'episteme_sid');
+    assert.ok(cookieDeviceB.startsWith('episteme_sid='));
+
+    const syncedRunsRes = await fetch(`${baseUrl}/api/runs`, {
+      headers: { Cookie: cookieDeviceB },
+    });
+    assert.equal(syncedRunsRes.status, 200);
+    const syncedRuns = await syncedRunsRes.json();
+    assert.equal(syncedRuns.runs.length, 1);
+    assert.equal(syncedRuns.runs[0].id, created.run_id);
+
+    // Replaying the same single-use code must fail with 404
+    const replaySyncRes = await fetch(`${baseUrl}/api/session/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'claim', sync_code: genSync.sync_code }),
+    });
+    assert.equal(replaySyncRes.status, 404);
+
+    console.log('E2E production server verification passed (all 11 checks green)');
   } catch (err) {
     if (stderrBuf) console.error('Server stderr:\n', stderrBuf);
     throw err;

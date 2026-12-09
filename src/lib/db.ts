@@ -287,6 +287,19 @@ async function initSchema(client: Client, mode: AppDb['mode']): Promise<void> {
       issued_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (run_id) REFERENCES runs(id)
     );
+
+    CREATE TABLE IF NOT EXISTS rate_limits (
+      key TEXT PRIMARY KEY,
+      count INTEGER NOT NULL,
+      reset_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS workspace_sync_codes (
+      code_hash TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      expires_at TEXT NOT NULL
+    );
   `);
 
   const ensureColumn = async (table: string, column: string, definition: string) => {
@@ -315,6 +328,8 @@ async function initSchema(client: Client, mode: AppDb['mode']): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_checkpoints_run_id ON learning_checkpoints(run_id);
     CREATE INDEX IF NOT EXISTS idx_enrollments_run_id ON enrollment_records(run_id);
     CREATE INDEX IF NOT EXISTS idx_url_cache_expires ON url_cache(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_rate_limits_reset_at ON rate_limits(reset_at);
+    CREATE INDEX IF NOT EXISTS idx_workspace_sync_expires ON workspace_sync_codes(expires_at);
   `);
 
   try {

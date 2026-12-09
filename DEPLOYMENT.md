@@ -50,6 +50,8 @@ curl http://localhost:3000/api/health
 - **Persistent Multi-Backend SQLite:** Uses `@libsql/client` — remote `TURSO_DATABASE_URL` in serverless production and local WAL `file:` SQLite in development/Docker.
 - **SSRF & Redirect Guard:** Validates public HTTP/HTTPS targets via DNS resolution (`assertPublicHttpUrl`) and manual redirect hop inspection (`safeFetch`), blocking loopback, RFC1918, IPv6 private, and cloud metadata IPs.
 - **Session Isolation & Endpoint Guards:** Signed `HttpOnly` session cookies (`episteme_sid`) isolate user runs; demo/test mutation routes (`/api/testcases`, `/api/organizer-audit`, `/api/runs/[id]/inject-demo`, `complete_all`) are restricted in `NODE_ENV=production` unless `ENABLE_DEMO_TOOLS=true` or `EPISTEME_ADMIN_KEY` is provided.
-- **Rate Limiting & Safe Errors:** Per-IP rate limits protect LLM generation, link crawling, and audit endpoints; production 500 errors return correlation `request_id`s without internal stack traces.
+- **Rate Limiting & Safe Errors:** Turso/libSQL-backed distributed per-IP rate limits protect LLM generation, link crawling, workspace sync, and audit endpoints across serverless instances; production 500 errors return correlation `request_id`s without internal stack traces.
+- **External Error Alerting & Uptime Monitoring:** Set `SENTRY_DSN` (Sentry free tier) and/or `ALERT_WEBHOOK_URL` (Discord/Slack/Better Stack webhook) to receive production error alerts. Point a free UptimeRobot or Better Stack monitor at `GET /api/health`.
+- **Cross-Device Workspace Sync:** Users can transfer saved roadmaps across devices via single-use 24-hour sync codes (`POST /api/session/sync`) without requiring external OAuth setup.
 - **Security Headers & Non-Root Container:** Configured via `next.config.ts` headers and `standalone` non-root Docker build with writable `/app/data` ownership.
 - **Environment Variables:** See [`.env.example`](.env.example).

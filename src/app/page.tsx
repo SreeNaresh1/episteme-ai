@@ -509,6 +509,83 @@ export default function Home() {
   const [tourOpen, setTourOpen] = useState(false);
   const [tourStep, setTourStep] = useState(0);
 
+  // Runtime Feature Flags & Cross-Device Sync State
+  const [demoToolsEnabled, setDemoToolsEnabled] = useState(true);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncCode, setSyncCode] = useState<string | null>(null);
+  const [syncExpiresAt, setSyncExpiresAt] = useState<string | null>(null);
+  const [syncInput, setSyncInput] = useState('');
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then(res => res.json() as Promise<{ features?: { demo_tools_enabled?: boolean } }>)
+      .then(data => {
+        if (active && typeof data.features?.demo_tools_enabled === 'boolean') {
+          setDemoToolsEnabled(data.features.demo_tools_enabled);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleGenerateSyncCode = async () => {
+    setSyncBusy(true);
+    try {
+      const res = await fetch('/api/session/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'generate' }),
+      });
+      const data = (await res.json()) as { sync_code?: string; expires_at?: string; error?: string };
+      if (!res.ok || !data.sync_code) {
+        addToast(data.error || 'Failed to generate sync code', 'error');
+        return;
+      }
+      setSyncCode(data.sync_code);
+      setSyncExpiresAt(data.expires_at ?? null);
+      addToast('24-hour single-use sync code created', 'success');
+    } catch {
+      addToast('Failed to generate sync code', 'error');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleClaimSyncCode = async () => {
+    if (!syncInput.trim()) {
+      addToast('Enter a sync code (e.g. EPIS-XXXX-XXXX)', 'error');
+      return;
+    }
+    setSyncBusy(true);
+    try {
+      const res = await fetch('/api/session/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'claim', sync_code: syncInput.trim() }),
+      });
+      const data = (await res.json()) as { success?: boolean; runs_count?: number; error?: string };
+      if (!res.ok || !data.success) {
+        addToast(data.error || 'Invalid or expired sync code', 'error');
+        return;
+      }
+      addToast(`Workspace synced (${data.runs_count ?? 0} saved roadmap(s) linked)`, 'success');
+      setSyncInput('');
+      setSyncCode(null);
+      setSyncOpen(false);
+      setCurrentDetail(null);
+      setTab('runs');
+      await loadRuns();
+    } catch {
+      addToast('Failed to claim sync code', 'error');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
   const loadRunDetail = useCallback(async (runId: string) => {
     try {
       const res = await fetch(`/api/runs/${runId}`);
@@ -898,6 +975,17 @@ export default function Home() {
                 <ExternalLink size={12} />
                 <span>GitHub</span>
               </a>
+
+              <button
+                id="header-sync-btn"
+                className="btn-secondary-light"
+                style={{ padding: '6px 12px', fontSize: 12 }}
+                onClick={() => setSyncOpen(true)}
+                title="Sync saved roadmaps across devices"
+              >
+                <RefreshCw size={12} />
+                <span>Sync</span>
+              </button>
 
               <button
                 id="header-walkthrough-btn"
@@ -1450,17 +1538,19 @@ export default function Home() {
                           {verifying ? <><span className="spinner-icon" style={{ borderColor: 'rgba(255,255,255,0.3)', borderTopColor: '#fff' }} />Auditing Links…</> : <><Search size={13} />Verify Links &amp; Self-Heal</>}
                         </button>
 
-                        <button
-                          id="demo-inject-udemy-btn"
-                          className="btn-secondary-light"
-                          style={{ padding: '8px 14px', fontSize: 12.5, borderColor: '#f59e0b', color: '#b45309', background: '#fffbeb' }}
-                          title="Inject a real Udemy course URL into Week 1 to demonstrate live paywall detection & autonomous self-healing"
-                          onClick={() => handleInjectDemo('udemy')}
-                          disabled={verifying}
-                        >
-                          <AlertTriangle size={13} color="#d97706" />
-                          <span>Demo: Inject Udemy Paywall</span>
-                        </button>
+                        {demoToolsEnabled && (
+                          <button
+                            id="demo-inject-udemy-btn"
+                            className="btn-secondary-light"
+                            style={{ padding: '8px 14px', fontSize: 12.5, borderColor: '#f59e0b', color: '#b45309', background: '#fffbeb' }}
+                            title="Inject a real Udemy course URL into Week 1 to demonstrate live paywall detection & autonomous self-healing"
+                            onClick={() => handleInjectDemo('udemy')}
+                            disabled={verifying}
+                          >
+                            <AlertTriangle size={13} color="#d97706" />
+                            <span>Demo: Inject Udemy Paywall</span>
+                          </button>
+                        )}
 
                         <button
                           id="export-calendar-btn"
@@ -1795,7 +1885,7 @@ export default function Home() {
                   4 core validation scenarios demonstrating budget fit, paywall detection, link repair, and rerun idempotency
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 10 }}>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                 <button
                   id="refresh-tests"
                   className="btn-secondary-light"
@@ -1805,14 +1895,18 @@ export default function Home() {
                   {loadingTests ? <span className="spinner-icon" style={{ borderColor: 'rgba(0,0,0,0.2)', borderTopColor: '#000' }} /> : <RefreshCw size={13} />}
                   <span>Refresh</span>
                 </button>
-                <button
-                  id="run-tests-button"
-                  className="btn-primary-dark"
-                  onClick={handleRunTests}
-                  disabled={runningTests}
-                >
-                  {runningTests ? <><span className="spinner-icon" />Running Tests…</> : <><Play size={13} />Run All 4 Tests</>}
-                </button>
+                {demoToolsEnabled ? (
+                  <button
+                    id="run-tests-button"
+                    className="btn-primary-dark"
+                    onClick={handleRunTests}
+                    disabled={runningTests}
+                  >
+                    {runningTests ? <><span className="spinner-icon" />Running Tests…</> : <><Play size={13} />Run All 4 Tests</>}
+                  </button>
+                ) : (
+                  <span className="clean-badge badge-neutral-gray">Production: Read-only audit trail</span>
+                )}
               </div>
             </div>
 
@@ -1930,15 +2024,19 @@ export default function Home() {
                 </div>
               </div>
 
-              <div style={{ display: 'flex', gap: 10 }}>
-                <button
-                  id="run-organizer-audit-btn"
-                  className="btn-primary-dark"
-                  onClick={handleRunOrganizerAudit}
-                  disabled={runningAudit}
-                >
-                  {runningAudit ? <><span className="spinner-icon" />Executing 7 Audit Checks…</> : <><ShieldCheck size={14} />Run System Audit (7/7)</>}
-                </button>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                {demoToolsEnabled ? (
+                  <button
+                    id="run-organizer-audit-btn"
+                    className="btn-primary-dark"
+                    onClick={handleRunOrganizerAudit}
+                    disabled={runningAudit}
+                  >
+                    {runningAudit ? <><span className="spinner-icon" />Executing 7 Audit Checks…</> : <><ShieldCheck size={14} />Run System Audit (7/7)</>}
+                  </button>
+                ) : (
+                  <span className="clean-badge badge-neutral-gray">Production: Read-only diagnostics</span>
+                )}
               </div>
             </div>
 
@@ -2118,14 +2216,16 @@ export default function Home() {
               </div>
 
               <div style={{ display: 'flex', gap: 10 }}>
-                <button
-                  id="complete-all-outcomes-btn"
-                  className="btn-primary-dark"
-                  onClick={handleCompleteAllCheckpoints}
-                >
-                  <Sparkles size={14} />
-                  <span>Demo: Complete All (Graduation)</span>
-                </button>
+                {demoToolsEnabled && (
+                  <button
+                    id="complete-all-outcomes-btn"
+                    className="btn-primary-dark"
+                    onClick={handleCompleteAllCheckpoints}
+                  >
+                    <Sparkles size={14} />
+                    <span>Demo: Complete All (Graduation)</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2378,13 +2478,113 @@ export default function Home() {
                     onClick={() => {
                       setTourOpen(false);
                       setTab('organizer_audit');
-                      handleRunOrganizerAudit();
+                      if (demoToolsEnabled) {
+                        handleRunOrganizerAudit();
+                      }
                     }}
                   >
                     <ShieldCheck size={13} />
-                    <span>Run System Audit</span>
+                    <span>{demoToolsEnabled ? 'Run System Audit' : 'View System Audit'}</span>
                   </button>
                 )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Cross-Device Workspace Sync Modal ─────────────────────────────── */}
+      {syncOpen && (
+        <div className="tour-overlay" onClick={() => setSyncOpen(false)}>
+          <div className="tour-modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
+            <div className="tour-header">
+              <div>
+                <div style={{ fontSize: 11, fontWeight: 800, color: 'var(--text-muted)', letterSpacing: '0.06em' }}>
+                  CROSS-DEVICE WORKSPACE SYNC
+                </div>
+                <h3 style={{ fontSize: 18, fontWeight: 800, marginTop: 2 }}>
+                  Transfer Your Saved Roadmaps
+                </h3>
+              </div>
+              <button
+                className="btn-secondary-light"
+                style={{ padding: '4px 10px', fontSize: 12 }}
+                onClick={() => setSyncOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+
+            <div style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>
+                  1. Export from this device
+                </div>
+                <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 10 }}>
+                  Generate a single-use 24-hour code to access this browser&apos;s roadmaps on another device.
+                </p>
+                <button
+                  id="generate-sync-code-btn"
+                  className="btn-secondary-light"
+                  onClick={handleGenerateSyncCode}
+                  disabled={syncBusy}
+                >
+                  <RefreshCw size={13} />
+                  <span>{syncBusy ? 'Working…' : 'Generate Sync Code'}</span>
+                </button>
+                {syncCode && (
+                  <div
+                    id="generated-sync-code"
+                    style={{
+                      marginTop: 10,
+                      padding: '10px 12px',
+                      background: 'var(--bg-subtle)',
+                      border: '1px solid var(--border-light)',
+                      borderRadius: 6,
+                      fontFamily: 'JetBrains Mono, monospace',
+                      fontSize: 14,
+                      fontWeight: 700,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <span>{syncCode}</span>
+                    {syncExpiresAt && (
+                      <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-muted)' }}>
+                        Expires {new Date(syncExpiresAt).toLocaleTimeString()}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--border-light)', paddingTop: 16 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>
+                  2. Import on this device
+                </div>
+                <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 10 }}>
+                  Paste a sync code from your other device to link your saved roadmaps here.
+                </p>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    id="claim-sync-code-input"
+                    type="text"
+                    value={syncInput}
+                    onChange={e => setSyncInput(e.target.value)}
+                    placeholder="EPIS-XXXX-XXXX"
+                    className="form-input"
+                    style={{ flex: 1, fontFamily: 'JetBrains Mono, monospace', fontSize: 13 }}
+                  />
+                  <button
+                    id="claim-sync-code-btn"
+                    className="btn-primary-dark"
+                    onClick={handleClaimSyncCode}
+                    disabled={syncBusy}
+                  >
+                    <span>Sync</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>

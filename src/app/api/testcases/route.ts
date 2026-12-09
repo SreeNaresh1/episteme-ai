@@ -486,7 +486,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const limited = checkRateLimit(req, {
+  const limited = await checkRateLimit(req, {
     bucket: 'testcases',
     limit: 10,
     windowMs: 60_000,

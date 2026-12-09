@@ -1,3 +1,5 @@
+import { reportExternalError } from './errorReporter';
+
 export type LogLevel = 'info' | 'warn' | 'error';
 
 export interface LogContext {
@@ -8,6 +10,7 @@ export interface LogContext {
 
 /**
  * Emit structured JSON logs in production and readable logs in development.
+ * Automatically forwards production error events to external alerting if configured.
  */
 export function logEvent(level: LogLevel, message: string, context: LogContext = {}): void {
   const payload = {
@@ -16,6 +19,10 @@ export function logEvent(level: LogLevel, message: string, context: LogContext =
     message,
     ...context,
   };
+
+  if (level === 'error' && process.env.NODE_ENV === 'production') {
+    reportExternalError(message, context);
+  }
 
   if (process.env.NODE_ENV === 'production') {
     const line = JSON.stringify(payload);

@@ -14,7 +14,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const limited = checkRateLimit(req, {
+    const limited = await checkRateLimit(req, {
       bucket: 'runs-approve',
       limit: 30,
       windowMs: 60_000,

@@ -19,7 +19,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const limited = checkRateLimit(req, {
+    const limited = await checkRateLimit(req, {
       bucket: 'organizer-audit',
       limit: 10,
       windowMs: 60_000,

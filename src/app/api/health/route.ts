@@ -1,8 +1,10 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getDb, getJournalMode } from '@/lib/db';
 import { apiErrorResponse } from '@/lib/security/apiErrors';
+import { isDemoToolsAllowed } from '@/lib/security/adminAuth';
+import { isErrorReportingConfigured } from '@/lib/observability/errorReporter';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const db = await getDb();
     const runsCount = await db.get<{ count: number }>('SELECT COUNT(*) as count FROM runs');
@@ -14,6 +16,12 @@ export async function GET() {
       system: 'Episteme AI — Autonomous Self-Healing Learning Path Engine',
       policy: 'episteme-agentic-v2',
       timestamp: new Date().toISOString(),
+      uptime_seconds: Math.round(process.uptime()),
+      features: {
+        demo_tools_enabled: isDemoToolsAllowed(req),
+        error_reporting_configured: isErrorReportingConfigured(),
+        cross_device_sync_enabled: true,
+      },
       database: {
         status: 'connected',
         storage_backend: db.mode,
