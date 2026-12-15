@@ -8,7 +8,7 @@
 
 import { inspectCourseUrl, inspectHtmlForPaywalls } from '../src/index.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 
 function showHelp() {
   console.log(`

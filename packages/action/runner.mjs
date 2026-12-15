@@ -5,7 +5,7 @@
  * Verifies course links, documentation, and educational resources for paywalls & Schema.org data.
  */
 
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 
 const singleUrl = process.env.INPUT_URL || '';
@@ -33,7 +33,7 @@ let hasFailure = false;
 for (const url of candidates) {
   console.log(`Checking: ${url}`);
   try {
-    const raw = execSync(`npx --yes episteme-check@latest "${url}" --json`, {
+    const raw = execFileSync('npx', ['--yes', 'episteme-check@latest', url, '--json'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 30000,

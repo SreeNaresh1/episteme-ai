@@ -1,6 +1,6 @@
 {
   "name": "episteme-check",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Fast paywall & Schema.org isAccessibleForFree detector for learning resources and course URLs",
   "bin": {
     "episteme-check": "bin/episteme-check.js"
