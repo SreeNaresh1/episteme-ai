@@ -211,10 +211,10 @@ export const REPLACEMENT_POOL = [
     topic_tags: ['ux', 'ui', 'design', 'heuristics', 'product design', 'usability'],
   },
   {
-    title: 'Google UX Design Professional Certificate (Free Audit)',
-    url: 'https://www.coursera.org/professional-certificates/google-ux-design',
-    platform: 'Coursera',
-    topic_tags: ['ux', 'ui', 'design', 'figma', 'wireframing', 'user research'],
+    title: 'Google web.dev: Learn Responsive Design',
+    url: 'https://web.dev/learn/design',
+    platform: 'web.dev',
+    topic_tags: ['ux', 'ui', 'design', 'responsive', 'layout', 'accessibility'],
   },
 
   // ── Systems & Computer Science Core ──
