@@ -21,12 +21,22 @@ npx episteme-check https://docs.python.org/3/tutorial/
 ```text
 --- Episteme Paywall & Course Inspector ---
 URL:            https://docs.python.org/3/tutorial/
-Title:          The Python Tutorial — Python 3.15 documentation
+Title:          The Python Tutorial — Python 3.15.3 documentation
 HTTP Status:    200 OK
 Verdict:        ✓ VERIFIED FREE (100% Free / Open Courseware)
 Confidence:     95%
 Schema.org:     None
 -------------------------------------------
+```
+
+### Use in GitHub Actions (CI for awesome-lists & docs)
+Want to automatically fail PRs that add dead or paywalled course links? Use the companion [Episteme GitHub Action](https://github.com/SreeNaresh1/episteme-ai/tree/main/packages/action):
+
+```yaml
+- uses: SreeNaresh1/episteme-ai/packages/action@main
+  with:
+    url: 'https://docs.python.org/3/tutorial/'
+    fail-on-paywall: true
 ```
 
 ### JSON Output (for CI / scripting):

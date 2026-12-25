@@ -1,6 +1,6 @@
 # Episteme Paywall & Free Course Verifier (GitHub Action)
 
-[![GitHub Marketplace](https://img.shields.io/badge/Marketplace-Episteme%20Verifier-blue?style=flat&logo=github)](https://github.com/marketplace)
+[![GitHub Repo](https://img.shields.io/badge/GitHub-episteme--ai-181717?style=flat&logo=github)](https://github.com/SreeNaresh1/episteme-ai)
 [![npm version](https://img.shields.io/npm/v/episteme-check.svg?style=flat)](https://www.npmjs.com/package/episteme-check)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 

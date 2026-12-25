@@ -52,3 +52,6 @@ data/*.db*
 **/data/*.db*
 data/.session_secret
 **/data/.session_secret
+
+# local hackathon submission assets
+/india-ai-fest-2027/
