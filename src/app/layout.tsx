@@ -81,6 +81,9 @@ export const metadata: Metadata = {
     index: true,
     follow: true,
   },
+  verification: {
+    google: "pvxNeqM3xc8thyxySpHqERvPZGM7cF4ewurep0lcs1M",
+  },
   keywords: ["episteme", "episteme-check", "Sree Naresh A", "agentic ai", "learning path builder", "self-healing links", "free education", "autonomous curriculum", "public courseware", "calendar scheduling"],
   openGraph: {
     title: "Episteme AI — Autonomous Self-Healing Learning Path Engine",
