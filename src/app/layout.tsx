@@ -15,11 +15,24 @@ const structuredData = {
   "@context": "https://schema.org",
   "@graph": [
     {
+      "@type": "Person",
+      "@id": "https://sreenaresh1.github.io/#person",
+      name: "Sree Naresh A",
+      alternateName: "SreeNaresh1",
+      url: "https://sreenaresh1.github.io/",
+      sameAs: [
+        "https://github.com/SreeNaresh1",
+        "https://www.linkedin.com/in/sreenaresh1/",
+        "https://www.npmjs.com/~sreenaresh1",
+      ],
+    },
+    {
       "@type": "Organization",
       "@id": `${siteUrl}/#organization`,
       name: "Episteme AI",
       url: siteUrl,
       logo: `${siteUrl}/brand-logo.jpg`,
+      founder: { "@id": "https://sreenaresh1.github.io/#person" },
       sameAs: ["https://github.com/SreeNaresh1/episteme-ai"],
     },
     {
@@ -28,8 +41,9 @@ const structuredData = {
       name: "Episteme AI",
       url: siteUrl,
       description:
-        "Autonomous Agentic AI that transforms career ambitions into scheduled, prerequisite-ordered weekly roadmaps using 100% verified free public resources.",
+        "Autonomous Agentic AI by Sree Naresh A that transforms career ambitions into scheduled, prerequisite-ordered weekly roadmaps using 100% verified free public resources.",
       publisher: { "@id": `${siteUrl}/#organization` },
+      author: { "@id": "https://sreenaresh1.github.io/#person" },
     },
     {
       "@type": "SoftwareApplication",
@@ -46,6 +60,8 @@ const structuredData = {
         price: "0",
         priceCurrency: "USD",
       },
+      sameAs: "https://github.com/SreeNaresh1/episteme-ai",
+      author: { "@id": "https://sreenaresh1.github.io/#person" },
       publisher: { "@id": `${siteUrl}/#organization` },
     },
   ],
@@ -54,8 +70,18 @@ const structuredData = {
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: "Episteme AI — Autonomous Self-Healing Learning Path Engine",
-  description: "Autonomous Agentic AI that transforms career ambitions into scheduled, prerequisite-ordered weekly roadmaps using 100% verified free public resources with real-time paywall detection and self-healing link resolution.",
-  keywords: ["episteme", "agentic ai", "learning path builder", "self-healing links", "free education", "data analyst", "autonomous curriculum", "public courseware", "calendar scheduling"],
+  description:
+    "Autonomous Agentic AI built by Sree Naresh A (SreeNaresh1) that transforms career ambitions into scheduled, prerequisite-ordered weekly roadmaps using 100% verified free public resources with real-time paywall detection and self-healing link resolution.",
+  authors: [{ name: "Sree Naresh A", url: "https://sreenaresh1.github.io/" }],
+  creator: "Sree Naresh A",
+  alternates: {
+    canonical: "/",
+  },
+  robots: {
+    index: true,
+    follow: true,
+  },
+  keywords: ["episteme", "episteme-check", "Sree Naresh A", "agentic ai", "learning path builder", "self-healing links", "free education", "autonomous curriculum", "public courseware", "calendar scheduling"],
   openGraph: {
     title: "Episteme AI — Autonomous Self-Healing Learning Path Engine",
     description: "Autonomous Agentic AI that turns career ambitions into scheduled, self-healing weekly curriculums using verified 100% free public resources.",
